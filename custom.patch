@@ -36,8 +36,24 @@ index 2c499ed..28159dc 100644
  		val posterSize = enumPreference("PosterSize", PosterSize.MED)
  		val imageType = enumPreference("ImageType", ImageType.POSTER)
  		val gridDirection = enumPreference("GridDirection", GridDirection.HORIZONTAL)
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/AlphaPickerView.kt b/app/src/main/java/org/jellyfin/androidtv/ui/AlphaPickerView.kt
+index 80ee61d..490e4e5 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/AlphaPickerView.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/AlphaPickerView.kt
+@@ -25,7 +25,10 @@ class AlphaPickerView @JvmOverloads constructor(
+ 
+ 		val layout = LinearLayout(context)
+ 
+-		val letters = "#${resources.getString(R.string.byletter_letters)}"
++		// Always offer the Latin letters, followed by the letters of the current language (if different)
++		val latinLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
++		val localLetters = resources.getString(R.string.byletter_letters).filterNot { it in latinLetters }
++		val letters = "#$latinLetters$localLetters"
+ 		letters.forEach { letter ->
+ 			val binding = ViewButtonAlphaPickerBinding.inflate(LayoutInflater.from(context), this, false)
+ 			binding.button.apply {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
-index fedbbc5..ee58cf1 100644
+index fedbbc5..161e164 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
 @@ -98,6 +98,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
@@ -94,6 +110,65 @@ index fedbbc5..ee58cf1 100644
  
          if (mImageType != imageType || mPosterSizeSetting != posterSizeSetting || mGridDirection != gridDirection || mDirty) {
              determiningPosterSize = true;
+@@ -685,6 +691,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+         }
+         mDirty = false;
+ 
++        // Name sorting and the favorites/start letter filters are done locally for item lists
++        if (mRowDef.getQueryType() == QueryType.Items) {
++            mAdapter.setLocalProcessing(true);
++        }
++
+         FilterOptions filters = new FilterOptions();
+         filters.setFavoriteOnly(libraryPreferences.get(LibraryPreferences.Companion.getFilterFavoritesOnly()));
+         filters.setUnwatchedOnly(libraryPreferences.get(LibraryPreferences.Companion.getFilterUnwatchedOnly()));
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt
+index 533b562..0ff33f5 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt
+@@ -40,6 +40,16 @@ class MainActivity : FragmentActivity() {
+ 	private val userRepository by inject<UserRepository>()
+ 	private val interactionTrackerViewModel by viewModel<InteractionTrackerViewModel>()
+ 	private val workManager by inject<WorkManager>()
++	private var instanceCounted = false
++
++	companion object {
++		private var instances = 0
++
++		/**
++		 * Whether the main screen is currently alive, used to resume it instead of restarting the app.
++		 */
++		val isRunning get() = instances > 0
++	}
+ 
+ 	override fun onCreate(savedInstanceState: Bundle?) {
+ 		applyTheme()
+@@ -48,6 +58,9 @@ class MainActivity : FragmentActivity() {
+ 
+ 		if (!validateAuthentication()) return
+ 
++		instances++
++		instanceCounted = true
++
+ 		interactionTrackerViewModel.keepScreenOn.flowWithLifecycle(lifecycle, Lifecycle.State.RESUMED)
+ 			.onEach { keepScreenOn ->
+ 				if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+@@ -116,6 +129,15 @@ class MainActivity : FragmentActivity() {
+ 		}
+ 	}
+ 
++	override fun onDestroy() {
++		if (instanceCounted) {
++			instances--
++			instanceCounted = false
++		}
++
++		super.onDestroy()
++	}
++
+ 	// Forward key events to fragments
+ 
+ 	private fun Fragment.onKeyEvent(keyCode: Int, event: KeyEvent?): Boolean {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
 index 1a6fb28..b95d950 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
@@ -128,8 +203,56 @@ index 6bcedb6..d8ca72d 100644
                              break;
                      }
                  }
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapter.java b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapter.java
+index dab3a9f..1fef8ca 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapter.java
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapter.java
+@@ -94,6 +94,8 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
+     private int itemsLoaded = 0;
+     private int totalItems = 0;
+     private boolean fullyLoaded = false;
++    private boolean localProcessing = false;
++    private String itemsStartLetter = null;
+ 
+     private final Object currentlyRetrievingSemaphore = new Object();
+     private boolean currentlyRetrieving = false;
+@@ -412,6 +414,18 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
+         removeRow();
+     }
+ 
++    public boolean isLocalProcessing() {
++        return localProcessing;
++    }
++
++    public void setLocalProcessing(boolean localProcessing) {
++        this.localProcessing = localProcessing;
++    }
++
++    public @Nullable String getItemsStartLetter() {
++        return itemsStartLetter;
++    }
++
+     public @Nullable String getStartLetter() {
+         switch (queryType) {
+             case Artists:
+@@ -419,6 +433,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
+             case AlbumArtists:
+                 return mAlbumArtistsQuery != null ? mAlbumArtistsQuery.getNameStartsWith() : null;
+             default:
++                if (itemsStartLetter != null) return itemsStartLetter;
+                 return mQuery != null ? mQuery.getNameStartsWith() : null;
+         }
+     }
+@@ -440,6 +455,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
+                 }
+                 break;
+             default:
++                itemsStartLetter = value;
+                 if (value != null && value.equals("#")) {
+                     mQuery = ItemRowAdapterHelperKt.setItemsStartLetter(mQuery, null);
+                 } else {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt
-index 896dd9e..58ae3cd 100644
+index 896dd9e..64442cf 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt
 @@ -28,6 +28,7 @@ import org.jellyfin.sdk.api.client.extensions.videosApi
@@ -149,7 +272,70 @@ index 896dd9e..58ae3cd 100644
  						preferParentThumb,
  						showParentTitle = true,
  					)
-@@ -646,10 +647,16 @@ fun setArtistsSorting(
+@@ -567,26 +568,43 @@ fun ItemRowAdapter.retrieveItems(
+ ) {
+ 	ProcessLifecycleOwner.get().lifecycleScope.launch {
+ 		runCatching {
+-			val response = withContext(Dispatchers.IO) {
+-				api.itemsApi.getItems(
+-					query.copy(
+-						startIndex = startIndex,
+-						limit = batchSize,
+-					)
+-				).content
+-			}
++			// Sorting by name and the favorites/start letter filters are done locally on the complete list
++			val localItems = if (startIndex == 0 && needsLocalProcessing()) loadAllItemsLocally(api, query) else null
+ 
+-			totalItems = response.totalRecordCount
+-			setItems(
+-				items = response.items,
+-				transform = { item, _ ->
+-					BaseItemDtoBaseRowItem(
+-						item,
+-						preferParentThumb,
+-						isStaticHeight,
+-					)
+-				},
+-			)
++			if (localItems != null) {
++				totalItems = localItems.size
++				setItems(
++					items = localItems,
++					transform = { item, _ ->
++						BaseItemDtoBaseRowItem(
++							item,
++							preferParentThumb,
++							isStaticHeight,
++						)
++					},
++				)
++			} else {
++				val response = withContext(Dispatchers.IO) {
++					api.itemsApi.getItems(
++						query.copy(
++							startIndex = startIndex,
++							limit = batchSize,
++						)
++					).content
++				}
++
++				totalItems = response.totalRecordCount
++				setItems(
++					items = response.items,
++					transform = { item, _ ->
++						BaseItemDtoBaseRowItem(
++							item,
++							preferParentThumb,
++							isStaticHeight,
++						)
++					},
++				)
++			}
+ 
+ 			if (itemsLoaded == 0) removeRow()
+ 		}.fold(
+@@ -646,10 +664,16 @@ fun setArtistsSorting(
  fun setItemsSorting(
  	request: GetItemsRequest,
  	sortOption: SortOption,
@@ -170,6 +356,177 @@ index 896dd9e..58ae3cd 100644
  
  fun setAlbumArtistsFilter(
  	request: GetAlbumArtistsRequest,
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterLocal.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterLocal.kt
+new file mode 100644
+index 0000000..28c930b
+--- /dev/null
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterLocal.kt
+@@ -0,0 +1,165 @@
++package org.jellyfin.androidtv.ui.itemhandling
++
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import org.jellyfin.sdk.api.client.ApiClient
++import org.jellyfin.sdk.api.client.extensions.itemsApi
++import org.jellyfin.sdk.model.api.BaseItemDto
++import org.jellyfin.sdk.model.api.ItemFilter
++import org.jellyfin.sdk.model.api.ItemSortBy
++import org.jellyfin.sdk.model.api.SortOrder
++import org.jellyfin.sdk.model.api.request.GetItemsRequest
++import java.text.Normalizer
++
++/**
++ * Lists with at most this many items are sorted by name and filtered (favorites, start letter)
++ * locally instead of by the server. Bigger lists keep using the server and load in chunks.
++ */
++const val LOCAL_PROCESSING_LIMIT = 5000
++
++private val diacriticMarks = Regex("\\p{Mn}+")
++
++private fun foldName(name: String?): String =
++	Normalizer.normalize(name.orEmpty().trim(), Normalizer.Form.NFD)
++		.replace(diacriticMarks, "")
++		.lowercase()
++
++/**
++ * Order of character kinds: symbols (like "_"), digits, Latin, Cyrillic, other letters.
++ */
++private fun charClass(char: Char): Int = when {
++	char in '0'..'9' -> 1
++	!char.isLetter() -> 0
++	else -> when (Character.UnicodeScript.of(char.code)) {
++		Character.UnicodeScript.LATIN -> 2
++		Character.UnicodeScript.CYRILLIC -> 3
++		else -> 4
++	}
++}
++
++/**
++ * Compare two folded names: digit runs are compared by value ("2" before "10").
++ */
++private fun compareFoldedNames(a: String, b: String): Int {
++	var i = 0
++	var j = 0
++
++	while (i < a.length && j < b.length) {
++		val charA = a[i]
++		val charB = b[j]
++
++		if (charA in '0'..'9' && charB in '0'..'9') {
++			var endA = i
++			while (endA < a.length && a[endA] in '0'..'9') endA++
++			var endB = j
++			while (endB < b.length && b[endB] in '0'..'9') endB++
++
++			val numberA = a.substring(i, endA).trimStart('0')
++			val numberB = b.substring(j, endB).trimStart('0')
++			if (numberA.length != numberB.length) return numberA.length.compareTo(numberB.length)
++			val result = numberA.compareTo(numberB)
++			if (result != 0) return result
++
++			i = endA
++			j = endB
++			continue
++		}
++
++		val classA = charClass(charA)
++		val classB = charClass(charB)
++		if (classA != classB) return classA.compareTo(classB)
++		if (charA != charB) return charA.compareTo(charB)
++
++		i++
++		j++
++	}
++
++	return (a.length - i).compareTo(b.length - j)
++}
++
++private class NameSortEntry(
++	val item: BaseItemDto,
++	val key: String,
++	val raw: String,
++)
++
++/**
++ * Sort items by their displayed name. Folders always come first.
++ */
++private fun sortItemsByName(items: List<BaseItemDto>, descending: Boolean): List<BaseItemDto> {
++	val comparator = Comparator<NameSortEntry> { a, b ->
++		val folderA = a.item.isFolder == true
++		val folderB = b.item.isFolder == true
++		if (folderA != folderB) return@Comparator if (folderA) -1 else 1
++
++		var result = compareFoldedNames(a.key, b.key)
++		if (result == 0) result = a.raw.compareTo(b.raw, ignoreCase = true)
++		if (result == 0) result = a.raw.compareTo(b.raw)
++		if (descending) -result else result
++	}
++
++	return items
++		.map { NameSortEntry(it, foldName(it.name), it.name.orEmpty()) }
++		.sortedWith(comparator)
++		.map { it.item }
++}
++
++/**
++ * "#" matches names that do not start with a Latin or Cyrillic letter.
++ */
++private fun matchesStartLetter(name: String?, letter: String): Boolean {
++	val firstRaw = name.orEmpty().trim().firstOrNull()?.uppercaseChar() ?: return letter == "#"
++	val isCyrillic = firstRaw in 'А'..'Я' || firstRaw == 'Ё'
++	val first = if (isCyrillic) firstRaw else foldName(firstRaw.toString()).firstOrNull()?.uppercaseChar() ?: firstRaw
++	val isPickerLetter = isCyrillic || first in 'A'..'Z'
++
++	return if (letter == "#") !isPickerLetter else first == letter.firstOrNull()?.uppercaseChar()
++}
++
++internal fun ItemRowAdapter.needsLocalProcessing(): Boolean {
++	if (!isLocalProcessing) return false
++
++	return sortBy == ItemSortBy.SORT_NAME ||
++		filters?.isFavoriteOnly == true ||
++		!itemsStartLetter.isNullOrEmpty()
++}
++
++/**
++ * Load the complete list and apply the name sorting and the favorites/start letter filters locally.
++ * Returns null when the list is too big, the caller should then load in chunks from the server.
++ */
++internal suspend fun ItemRowAdapter.loadAllItemsLocally(
++	api: ApiClient,
++	query: GetItemsRequest,
++): List<BaseItemDto>? {
++	val response = withContext(Dispatchers.IO) {
++		api.itemsApi.getItems(
++			query.copy(
++				// The favorites filter and the start letter are applied locally
++				filters = query.filters?.filterNot { it == ItemFilter.IS_FAVORITE }?.takeIf { it.isNotEmpty() },
++				nameStartsWith = null,
++				startIndex = 0,
++				limit = LOCAL_PROCESSING_LIMIT + 1,
++			)
++		).content
++	}
++
++	if (response.items.size > LOCAL_PROCESSING_LIMIT) return null
++
++	var items: List<BaseItemDto> = response.items
++
++	if (filters?.isFavoriteOnly == true) {
++		items = items.filter { it.userData?.isFavorite == true }
++	}
++
++	val letter = itemsStartLetter
++	if (!letter.isNullOrEmpty()) {
++		items = items.filter { matchesStartLetter(it.name, letter) }
++	}
++
++	if (sortBy == ItemSortBy.SORT_NAME) {
++		items = sortItemsByName(items, sortOrder == SortOrder.DESCENDING)
++	}
++
++	return items
++}
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
 index bb6fe1f..aaadbd5 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
@@ -248,8 +605,70 @@ index 1c699fc..17d60c2 100644
  
  			ListButton(
  				headingContent = { Text(stringResource(R.string.grid_direction)) },
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/startup/StartupActivity.kt b/app/src/main/java/org/jellyfin/androidtv/ui/startup/StartupActivity.kt
+index e2c82fe..891684e 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/startup/StartupActivity.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/startup/StartupActivity.kt
+@@ -90,6 +90,18 @@ class StartupActivity : FragmentActivity() {
+ 
+ 		super.onCreate(savedInstanceState)
+ 
++		// Launched again from the launcher while the app is still running: return to the screen
++		// the app was left on instead of restarting from the home screen
++		if (isRelaunchOfRunningApp()) {
++			Timber.i("Launcher re-launch while the app is running, keeping the current screen")
++			startActivity(
++				Intent(this, MainActivity::class.java)
++					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
++			)
++			finish()
++			return
++		}
++
+ 		binding = ActivityStartupBinding.inflate(layoutInflater)
+ 		binding.background.setContent { AppBackground() }
+ 		binding.screensaver.isVisible = false
+@@ -101,6 +113,10 @@ class StartupActivity : FragmentActivity() {
+ 		networkPermissionsRequester.launch(arrayOf(Manifest.permission.INTERNET, Manifest.permission.ACCESS_NETWORK_STATE))
+ 	}
+ 
++	private fun isRelaunchOfRunningApp() = MainActivity.isRunning &&
++		intent.action == Intent.ACTION_MAIN &&
++		intent.getStringExtra(EXTRA_ITEM_ID) == null
++
+ 	override fun onResume() {
+ 		super.onResume()
+ 
+diff --git a/app/src/main/java/org/jellyfin/androidtv/util/CoroutineUtils.kt b/app/src/main/java/org/jellyfin/androidtv/util/CoroutineUtils.kt
+index 313b67a..4933ac8 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/util/CoroutineUtils.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/util/CoroutineUtils.kt
+@@ -17,6 +17,23 @@ fun <T : Any> runOnLifecycle(
+ 	block: suspend CoroutineScope.() -> T
+ ) = lifecycle.coroutineScope.launch { block() }
+ 
++/**
++ * Run the block and only push the message after it finished, so listeners that re-fetch data
++ * because of the message see the state the block has written.
++ */
++fun <T : Any> runOnLifecycleThenPush(
++	lifecycle: Lifecycle,
++	customMessageRepository: CustomMessageRepository,
++	message: CustomMessage,
++	block: suspend CoroutineScope.() -> T
++) = lifecycle.coroutineScope.launch {
++	try {
++		block()
++	} finally {
++		customMessageRepository.pushMessage(message)
++	}
++}
++
+ fun readCustomMessagesOnLifecycle(
+ 	lifecycle: Lifecycle,
+ 	customMessageRepository: CustomMessageRepository,
 diff --git a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
-index 702aed8..20ca810 100644
+index 702aed8..7453e30 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
 @@ -48,6 +48,7 @@ public class KeyProcessor {
@@ -285,6 +704,31 @@ index 702aed8..20ca810 100644
                  case MENU_PLAY:
                      playbackHelper.getValue().retrieveAndPlay(item.getId(), false, activity);
                      return true;
+@@ -348,20 +358,17 @@ public class KeyProcessor {
+     };
+ 
+     private void togglePlayed(LifecycleOwner lifecycleOwner, UUID itemId, boolean played) {
+-
+-        CoroutineUtils.runOnLifecycle(lifecycleOwner.getLifecycle(), (scope, continuation) ->
++        // Refresh the item only after the server has stored the change
++        CoroutineUtils.runOnLifecycleThenPush(lifecycleOwner.getLifecycle(), customMessageRepository.getValue(), CustomMessage.RefreshCurrentItem.INSTANCE, (scope, continuation) ->
+                 itemMutationRepository.getValue().setPlayed(itemId, played, continuation)
+         );
+-
+-        customMessageRepository.getValue().pushMessage(CustomMessage.RefreshCurrentItem.INSTANCE);
+     }
+ 
+     private void toggleFavorite(LifecycleOwner lifecycleOwner, UUID itemId, boolean favorite) {
+-        CoroutineUtils.runOnLifecycle(lifecycleOwner.getLifecycle(), (scope, continuation) ->
++        // Refresh the item only after the server has stored the change
++        CoroutineUtils.runOnLifecycleThenPush(lifecycleOwner.getLifecycle(), customMessageRepository.getValue(), CustomMessage.RefreshCurrentItem.INSTANCE, (scope, continuation) ->
+                 itemMutationRepository.getValue().setFavorite(itemId, favorite, continuation)
+         );
+-
+-        customMessageRepository.getValue().pushMessage(CustomMessage.RefreshCurrentItem.INSTANCE);
+     }
+ }
+ 
 diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
 index 2bcb0fa..f0b2ffe 100644
 --- a/app/src/main/res/values-ru/strings.xml
