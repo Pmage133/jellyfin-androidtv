@@ -1,3 +1,28 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index c1b1321..742c289 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -60,13 +60,16 @@ android {
+ 			isShrinkResources = true
+ 			proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+ 
++			// Use a different application id so this build can be installed next to the official app
++			applicationIdSuffix = ".custom"
++
+ 			// Set package names used in various XML files
+-			resValue("string", "app_id", namespace!!)
+-			resValue("string", "app_search_suggest_authority", "${namespace}.content")
+-			resValue("string", "app_search_suggest_intent_data", "content://${namespace}.content/intent")
++			resValue("string", "app_id", namespace + applicationIdSuffix)
++			resValue("string", "app_search_suggest_authority", "${namespace + applicationIdSuffix}.content")
++			resValue("string", "app_search_suggest_intent_data", "content://${namespace + applicationIdSuffix}.content/intent")
+ 
+ 			// Set flavored application name
+-			resValue("string", "app_name", "@string/app_name_release")
++			resValue("string", "app_name", "@string/app_name_custom")
+ 
+ 			buildConfigField("boolean", "DEVELOPMENT", "false")
+ 
 diff --git a/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt b/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt
 index 2c499ed..28159dc 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt
@@ -83,44 +108,68 @@ index 1a6fb28..b95d950 100644
  	private val showParentTitle: Boolean = false,
  ) : BaseRowItem(
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
-index 6bcedb6..ac8cec2 100644
+index 6bcedb6..d8ca72d 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
-@@ -5,6 +5,7 @@ import android.content.Context;
- import org.jellyfin.androidtv.constant.LiveTvOption;
- import org.jellyfin.androidtv.constant.QueryType;
- import org.jellyfin.androidtv.data.model.ChapterItemInfo;
-+import org.jellyfin.androidtv.preference.UserPreferences;
- import org.jellyfin.androidtv.ui.navigation.Destinations;
- import org.jellyfin.androidtv.ui.navigation.NavigationRepository;
- import org.jellyfin.androidtv.ui.playback.MediaManager;
-@@ -120,12 +121,24 @@ public class ItemLauncher {
+@@ -120,14 +120,8 @@ public class ItemLauncher {
                              navigationRepository.getValue().navigate(Destinations.INSTANCE.itemDetails(baseItem.getId()));
                              break;
                          case Play:
 -                            //Just play it directly
-+                            //Just play it directly, resuming when there is a saved position
-+                            final BaseItemDto playItem = baseItem;
-                             playbackHelper.getValue().getItemsToPlay(context, baseItem, baseItem.getType() == BaseItemKind.MOVIE, false, new Response<List<BaseItemDto>>() {
-                                 @Override
-                                 public void onResponse(List<BaseItemDto> response) {
-                                     if (!isActive()) return;
+-                            playbackHelper.getValue().getItemsToPlay(context, baseItem, baseItem.getType() == BaseItemKind.MOVIE, false, new Response<List<BaseItemDto>>() {
+-                                @Override
+-                                public void onResponse(List<BaseItemDto> response) {
+-                                    if (!isActive()) return;
 -                                    playbackLauncher.getValue().launch(context, response);
-+                                    Integer startPosition = null;
-+                                    if (JavaCompat.getCanResume(playItem)) {
-+                                        long positionMs = playItem.getUserData().getPlaybackPositionTicks() / 10000;
-+                                        int preroll = 0;
-+                                        try {
-+                                            preroll = Integer.parseInt(KoinJavaComponent.<UserPreferences>get(UserPreferences.class).get(UserPreferences.Companion.getResumeSubtractDuration())) * 1000;
-+                                        } catch (Exception e) {
-+                                            Timber.e(e, "Unable to parse resume preroll");
-+                                        }
-+                                        startPosition = (int) Math.max(0, positionMs - preroll);
-+                                    }
-+                                    playbackLauncher.getValue().launch(context, response, startPosition);
-                                 }
-                             });
+-                                }
+-                            });
++                            //Play directly: loads the full item and resumes from the saved position
++                            playbackHelper.getValue().retrieveAndPlay(baseItem.getId(), false, context);
                              break;
+                     }
+                 }
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt
+index 896dd9e..58ae3cd 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemRowAdapterHelper.kt
+@@ -28,6 +28,7 @@ import org.jellyfin.sdk.api.client.extensions.videosApi
+ import org.jellyfin.sdk.model.api.ItemFilter
+ import org.jellyfin.sdk.model.api.ItemSortBy
+ import org.jellyfin.sdk.model.api.SeriesTimerInfoDto
++import org.jellyfin.sdk.model.api.SortOrder
+ import org.jellyfin.sdk.model.api.request.GetAlbumArtistsRequest
+ import org.jellyfin.sdk.model.api.request.GetArtistsRequest
+ import org.jellyfin.sdk.model.api.request.GetItemsRequest
+@@ -170,7 +171,7 @@ fun ItemRowAdapter.retrieveLatestMedia(api: ApiClient, query: GetLatestMediaRequ
+ 						item,
+ 						preferParentThumb,
+ 						isStaticHeight,
+-						BaseRowItemSelectAction.ShowDetails,
++						BaseRowItemSelectAction.Play,
+ 						preferParentThumb,
+ 						showParentTitle = true,
+ 					)
+@@ -646,10 +647,16 @@ fun setArtistsSorting(
+ fun setItemsSorting(
+ 	request: GetItemsRequest,
+ 	sortOption: SortOption,
+-) = request.copy(
+-	sortBy = setOf(sortOption.value, ItemSortBy.SORT_NAME),
+-	sortOrder = setOf(sortOption.order)
+-)
++): GetItemsRequest {
++	// Folders first (ascending, same as the web client's "Folders" sort), then the selected sorting inside each group
++	val sortBy = listOf(ItemSortBy.IS_FOLDER, sortOption.value, ItemSortBy.SORT_NAME).distinct()
++	val sortOrder = sortBy.mapIndexed { index, _ -> if (index == 0) SortOrder.ASCENDING else sortOption.order }
++
++	return request.copy(
++		sortBy = sortBy,
++		sortOrder = sortOrder,
++	)
++}
+ 
+ fun setAlbumArtistsFilter(
+ 	request: GetAlbumArtistsRequest,
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
 index bb6fe1f..aaadbd5 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
@@ -249,10 +298,18 @@ index 2bcb0fa..f0b2ffe 100644
      <string name="lbl_cancel_recording">Отменить запись</string>
      <string name="lbl_cancel_series">Отменить сериал</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 123b301..426279f 100644
+index 123b301..ed8be17 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -40,6 +40,7 @@
+@@ -2,6 +2,7 @@
+ <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+     <string name="app_name_release" translatable="false" tools:ignore="UnusedResources">Jellyfin</string>
+     <string name="app_name_debug" translatable="false" tools:ignore="UnusedResources">Jellyfin Debug</string>
++    <string name="app_name_custom" translatable="false" tools:ignore="UnusedResources">Jellyfin Custom</string>
+     <string name="video_error_unknown_error">Failed to load video</string>
+     <string name="loading">Loading…</string>
+     <string name="btn_cancel">Cancel</string>
+@@ -40,6 +41,7 @@
      <string name="lbl_play_all">Play all</string>
      <string name="lbl_shuffle_all">Shuffle all</string>
      <string name="lbl_play">Play</string>
