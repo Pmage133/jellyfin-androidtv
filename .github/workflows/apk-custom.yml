@@ -30,6 +30,7 @@ jobs:
           KEYSTORE_PASSWORD: customstore
           SIGNING_KEY_ALIAS: custom
           SIGNING_KEY_PASSWORD: customstore
+          JELLYFIN_VERSION: 0.20.2-custom.${{ github.run_number }}
         run: ./gradlew assembleRelease
       - name: Create publish bundle
         run: mkdir -p build/gh-app-publish/; find app/build/outputs/apk/release -iname "*.apk" -exec mv "{}" build/gh-app-publish/ \;
