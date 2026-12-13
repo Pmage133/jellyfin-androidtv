@@ -1,0 +1,262 @@
+diff --git a/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt b/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt
+index 2c499ed..28159dc 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt
+@@ -18,6 +18,8 @@ class LibraryPreferences(
+ 	api = api,
+ ) {
+ 	companion object {
++		const val GLOBAL_APPEARANCE_ID = "jellyfin-androidtv-global-grid"
++
+ 		val posterSize = enumPreference("PosterSize", PosterSize.MED)
+ 		val imageType = enumPreference("ImageType", ImageType.POSTER)
+ 		val gridDirection = enumPreference("GridDirection", GridDirection.HORIZONTAL)
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
+index fedbbc5..ee58cf1 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
+@@ -98,6 +98,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+     private UUID mParentId;
+     private BaseItemDto mFolder;
+     private LibraryPreferences libraryPreferences;
++    private LibraryPreferences appearancePreferences;
+ 
+     private HorizontalGridBrowseBinding binding;
+     private ItemRowAdapter mAdapter;
+@@ -189,7 +190,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+         super.onViewCreated(view, savedInstanceState);
+ 
+         binding.title.setText(mainTitle);
+-        if (libraryPreferences != null) {
++        if (libraryPreferences != null && appearancePreferences != null) {
+             showGrid();
+             return;
+         }
+@@ -200,9 +201,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+ 
+     private void onLibraryPreferencesLoaded(LibraryPreferences preferences) {
+         libraryPreferences = preferences;
+-        mPosterSizeSetting = libraryPreferences.get(LibraryPreferences.Companion.getPosterSize());
+-        mImageType = libraryPreferences.get(LibraryPreferences.Companion.getImageType());
+-        mGridDirection = libraryPreferences.get(LibraryPreferences.Companion.getGridDirection());
++        BrowseGridFragmentHelperKt.loadLibraryPreferences(this, preferencesRepository.getValue(), LibraryPreferences.GLOBAL_APPEARANCE_ID, this::onAppearancePreferencesLoaded);
++    }
++
++    private void onAppearancePreferencesLoaded(LibraryPreferences preferences) {
++        appearancePreferences = preferences;
++        mPosterSizeSetting = appearancePreferences.get(LibraryPreferences.Companion.getPosterSize());
++        mImageType = appearancePreferences.get(LibraryPreferences.Companion.getImageType());
++        mGridDirection = appearancePreferences.get(LibraryPreferences.Companion.getGridDirection());
+ 
+         if (mGridDirection.equals(GridDirection.VERTICAL))
+             setGridPresenter(new VerticalGridPresenter(FocusHighlight.ZOOM_FACTOR_LARGE, false));
+@@ -591,14 +597,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+     public void onResume() {
+         super.onResume();
+ 
+-        if (libraryPreferences == null) {
++        if (libraryPreferences == null || appearancePreferences == null) {
+             justLoaded = false;
+             return;
+         }
+ 
+-        PosterSize posterSizeSetting = libraryPreferences.get(LibraryPreferences.Companion.getPosterSize());
+-        ImageType imageType = libraryPreferences.get(LibraryPreferences.Companion.getImageType());
+-        GridDirection gridDirection = libraryPreferences.get(LibraryPreferences.Companion.getGridDirection());
++        PosterSize posterSizeSetting = appearancePreferences.get(LibraryPreferences.Companion.getPosterSize());
++        ImageType imageType = appearancePreferences.get(LibraryPreferences.Companion.getImageType());
++        GridDirection gridDirection = appearancePreferences.get(LibraryPreferences.Companion.getGridDirection());
+ 
+         if (mImageType != imageType || mPosterSizeSetting != posterSizeSetting || mGridDirection != gridDirection || mDirty) {
+             determiningPosterSize = true;
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
+index 1a6fb28..b95d950 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
+@@ -20,7 +20,7 @@ open class BaseItemDtoBaseRowItem @JvmOverloads constructor(
+ 	item: BaseItemDto,
+ 	preferParentThumb: Boolean = false,
+ 	staticHeight: Boolean = false,
+-	selectAction: BaseRowItemSelectAction = BaseRowItemSelectAction.ShowDetails,
++	selectAction: BaseRowItemSelectAction = BaseRowItemSelectAction.Play,
+ 	val preferSeriesPoster: Boolean = false,
+ 	private val showParentTitle: Boolean = false,
+ ) : BaseRowItem(
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
+index 6bcedb6..ac8cec2 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
+@@ -5,6 +5,7 @@ import android.content.Context;
+ import org.jellyfin.androidtv.constant.LiveTvOption;
+ import org.jellyfin.androidtv.constant.QueryType;
+ import org.jellyfin.androidtv.data.model.ChapterItemInfo;
++import org.jellyfin.androidtv.preference.UserPreferences;
+ import org.jellyfin.androidtv.ui.navigation.Destinations;
+ import org.jellyfin.androidtv.ui.navigation.NavigationRepository;
+ import org.jellyfin.androidtv.ui.playback.MediaManager;
+@@ -120,12 +121,24 @@ public class ItemLauncher {
+                             navigationRepository.getValue().navigate(Destinations.INSTANCE.itemDetails(baseItem.getId()));
+                             break;
+                         case Play:
+-                            //Just play it directly
++                            //Just play it directly, resuming when there is a saved position
++                            final BaseItemDto playItem = baseItem;
+                             playbackHelper.getValue().getItemsToPlay(context, baseItem, baseItem.getType() == BaseItemKind.MOVIE, false, new Response<List<BaseItemDto>>() {
+                                 @Override
+                                 public void onResponse(List<BaseItemDto> response) {
+                                     if (!isActive()) return;
+-                                    playbackLauncher.getValue().launch(context, response);
++                                    Integer startPosition = null;
++                                    if (JavaCompat.getCanResume(playItem)) {
++                                        long positionMs = playItem.getUserData().getPlaybackPositionTicks() / 10000;
++                                        int preroll = 0;
++                                        try {
++                                            preroll = Integer.parseInt(KoinJavaComponent.<UserPreferences>get(UserPreferences.class).get(UserPreferences.Companion.getResumeSubtractDuration())) * 1000;
++                                        } catch (Exception e) {
++                                            Timber.e(e, "Unable to parse resume preroll");
++                                        }
++                                        startPosition = (int) Math.max(0, positionMs - preroll);
++                                    }
++                                    playbackLauncher.getValue().launch(context, response, startPosition);
+                                 }
+                             });
+                             break;
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
+index bb6fe1f..aaadbd5 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
+@@ -23,7 +23,7 @@ import java.util.UUID
+ fun SettingsLibrariesDisplayGridScreen(itemId: UUID, displayPreferencesId: String) {
+ 	val router = LocalRouter.current
+ 	val item = rememberBaseItemDto(itemId)
+-	val libraryPreferences = rememberLibraryPreferences(displayPreferencesId) ?: return
++	val libraryPreferences = rememberLibraryPreferences(LibraryPreferences.GLOBAL_APPEARANCE_ID) ?: return
+ 	var gridDirection by rememberPreference(libraryPreferences, LibraryPreferences.gridDirection)
+ 
+ 	SettingsColumn {
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageSizeScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageSizeScreen.kt
+index 81fd81b..f02ba3b 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageSizeScreen.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageSizeScreen.kt
+@@ -23,7 +23,7 @@ import java.util.UUID
+ fun SettingsLibrariesDisplayImageSizeScreen(itemId: UUID, displayPreferencesId: String) {
+ 	val router = LocalRouter.current
+ 	val item = rememberBaseItemDto(itemId)
+-	val libraryPreferences = rememberLibraryPreferences(displayPreferencesId) ?: return
++	val libraryPreferences = rememberLibraryPreferences(LibraryPreferences.GLOBAL_APPEARANCE_ID) ?: return
+ 	var posterSize by rememberPreference(libraryPreferences, LibraryPreferences.posterSize)
+ 
+ 	SettingsColumn {
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageTypeScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageTypeScreen.kt
+index 14c62b0..00cc44f 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageTypeScreen.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayImageTypeScreen.kt
+@@ -23,7 +23,7 @@ import java.util.UUID
+ fun SettingsLibrariesDisplayImageTypeScreen(itemId: UUID, displayPreferencesId: String) {
+ 	val router = LocalRouter.current
+ 	val item = rememberBaseItemDto(itemId)
+-	val libraryPreferences = rememberLibraryPreferences(displayPreferencesId) ?: return
++	val libraryPreferences = rememberLibraryPreferences(LibraryPreferences.GLOBAL_APPEARANCE_ID) ?: return
+ 	var imageType by rememberPreference(libraryPreferences, LibraryPreferences.imageType)
+ 
+ 	SettingsColumn {
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayScreen.kt
+index 1c699fc..17d60c2 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayScreen.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayScreen.kt
+@@ -26,6 +26,7 @@ fun SettingsLibrariesDisplayScreen(itemId: UUID, displayPreferencesId: String) {
+ 	val userViewsRepository = koinInject<UserViewsRepository>()
+ 	val item = rememberBaseItemDto(itemId)
+ 	val libraryPreferences = rememberLibraryPreferences(displayPreferencesId) ?: return
++	val appearancePreferences = rememberLibraryPreferences(LibraryPreferences.GLOBAL_APPEARANCE_ID) ?: return
+ 
+ 	val allowViewSelection = item != null && userViewsRepository.allowViewSelection(item.collectionType)
+ 
+@@ -38,7 +39,7 @@ fun SettingsLibrariesDisplayScreen(itemId: UUID, displayPreferencesId: String) {
+ 		}
+ 
+ 		item {
+-			var posterSize by rememberPreference(libraryPreferences, LibraryPreferences.posterSize)
++			var posterSize by rememberPreference(appearancePreferences, LibraryPreferences.posterSize)
+ 
+ 			ListButton(
+ 				headingContent = { Text(stringResource(R.string.lbl_image_size)) },
+@@ -54,7 +55,7 @@ fun SettingsLibrariesDisplayScreen(itemId: UUID, displayPreferencesId: String) {
+ 		}
+ 
+ 		item {
+-			var imageType by rememberPreference(libraryPreferences, LibraryPreferences.imageType)
++			var imageType by rememberPreference(appearancePreferences, LibraryPreferences.imageType)
+ 
+ 			ListButton(
+ 				headingContent = { Text(stringResource(R.string.lbl_image_type)) },
+@@ -70,7 +71,7 @@ fun SettingsLibrariesDisplayScreen(itemId: UUID, displayPreferencesId: String) {
+ 		}
+ 
+ 		item {
+-			var gridDirection by rememberPreference(libraryPreferences, LibraryPreferences.gridDirection)
++			var gridDirection by rememberPreference(appearancePreferences, LibraryPreferences.gridDirection)
+ 
+ 			ListButton(
+ 				headingContent = { Text(stringResource(R.string.grid_direction)) },
+diff --git a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
+index 702aed8..20ca810 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
++++ b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
+@@ -48,6 +48,7 @@ public class KeyProcessor {
+     public static final int MENU_INSTANT_MIX = 11;
+     public static final int MENU_CLEAR_QUEUE = 12;
+     public static final int MENU_TOGGLE_SHUFFLE = 13;
++    public static final int MENU_DETAILS = 14;
+ 
+     private final Lazy<MediaManager> mediaManager = KoinJavaComponent.<MediaManager>inject(MediaManager.class);
+     private final Lazy<NavigationRepository> navigationRepository = KoinJavaComponent.<NavigationRepository>inject(NavigationRepository.class);
+@@ -204,7 +205,13 @@ public class KeyProcessor {
+             }
+         } else {
+             boolean isFolder = item.isFolder() != null && item.isFolder();
+-            if (BaseItemExtensionsKt.canPlay(item)) {
++            boolean isMusicItem = item.getType() == BaseItemKind.MUSIC_ALBUM
++                    || item.getType() == BaseItemKind.MUSIC_ARTIST
++                    || item.getType() == BaseItemKind.AUDIO
++                    || (item.getType() == BaseItemKind.PLAYLIST && MediaType.AUDIO.equals(item.getMediaType()));
++            if (!isFolder && !isMusicItem) {
++                menu.getMenu().add(0, MENU_DETAILS, order++, R.string.lbl_item_details);
++            } else if (BaseItemExtensionsKt.canPlay(item)) {
+                 if (isFolder
+                         && item.getType() != BaseItemKind.MUSIC_ALBUM
+                         && item.getType() != BaseItemKind.PLAYLIST
+@@ -285,6 +292,9 @@ public class KeyProcessor {
+         @Override
+         public boolean onMenuItemClick(MenuItem menuItem) {
+             switch (menuItem.getItemId()) {
++                case MENU_DETAILS:
++                    navigationRepository.getValue().navigate(Destinations.INSTANCE.itemDetails(item.getId()));
++                    return true;
+                 case MENU_PLAY:
+                     playbackHelper.getValue().retrieveAndPlay(item.getId(), false, activity);
+                     return true;
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index 2bcb0fa..f0b2ffe 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -31,6 +31,7 @@
+     <string name="lbl_play_all">Воспроизвести все</string>
+     <string name="lbl_shuffle_all">Перемешать все</string>
+     <string name="lbl_play">Воспроизвести</string>
++    <string name="lbl_item_details">Свойства</string>
+     <string name="lbl_cancel">Отменить</string>
+     <string name="lbl_cancel_recording">Отменить запись</string>
+     <string name="lbl_cancel_series">Отменить сериал</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 123b301..426279f 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -40,6 +40,7 @@
+     <string name="lbl_play_all">Play all</string>
+     <string name="lbl_shuffle_all">Shuffle all</string>
+     <string name="lbl_play">Play</string>
++    <string name="lbl_item_details">Details</string>
+     <string name="lbl_pause">Pause</string>
+     <string name="lbl_exit">Exit</string>
+     <string name="lbl_cancel">Cancel</string>
