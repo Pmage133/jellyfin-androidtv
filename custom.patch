@@ -170,20 +170,93 @@ index 533b562..0ff33f5 100644
  
  	private fun Fragment.onKeyEvent(keyCode: Int, event: KeyEvent?): Boolean {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt b/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
-index c3ee2ab..a3b44f8 100644
+index c3ee2ab..4e12cdb 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
-@@ -104,6 +104,9 @@ private fun StateIndicator(
+@@ -2,7 +2,9 @@ package org.jellyfin.androidtv.ui.composable.item
+ 
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.BoxScope
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.defaultMinSize
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+@@ -15,9 +17,20 @@ import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Rect
++import androidx.compose.ui.geometry.RoundRect
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Outline
++import androidx.compose.ui.graphics.Path
++import androidx.compose.ui.graphics.Shape
+ import androidx.compose.ui.graphics.vector.ImageVector
+ import androidx.compose.ui.res.vectorResource
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.Density
+ import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.LayoutDirection
++import androidx.compose.ui.unit.sp
+ import org.jellyfin.androidtv.R
+ import org.jellyfin.androidtv.preference.UserPreferences
+ import org.jellyfin.androidtv.preference.constant.WatchedIndicatorBehavior
+@@ -104,6 +117,51 @@ private fun StateIndicator(
  	}
  }
  
-+// Folder types that always get a badge, so they can be told apart from files
++// Folder types that always get a folder shaped badge, so they can be told apart from files
 +private val folderBadgeTypes = setOf(BaseItemKind.FOLDER, BaseItemKind.PHOTO_ALBUM)
++
++private val folderBadgeTabWidth = 24.dp
++private val folderBadgeTabHeight = 8.dp
++private val folderBadgeCorner = 6.dp
++
++/**
++ * A folder: a body with a small tab on the top left. Only the body stretches with its content,
++ * the tab keeps its size.
++ */
++private object FolderBadgeShape : Shape {
++	override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
++		val tabWidth = with(density) { folderBadgeTabWidth.toPx() }.coerceAtMost(size.width * 0.6f)
++		val tabHeight = with(density) { folderBadgeTabHeight.toPx() }
++		val corner = with(density) { folderBadgeCorner.toPx() }
++
++		val path = Path().apply {
++			// Tab, it extends into the body so only its top corners are visible
++			addRoundRect(RoundRect(Rect(0f, 0f, tabWidth, tabHeight + corner * 2), CornerRadius(corner)))
++			// Body
++			addRoundRect(RoundRect(Rect(0f, tabHeight, size.width, size.height), CornerRadius(corner)))
++		}
++
++		return Outline.Generic(path)
++	}
++}
++
++@Composable
++private fun FolderBadge(
++	modifier: Modifier = Modifier,
++	content: @Composable BoxScope.() -> Unit,
++) {
++	Badge(
++		modifier = modifier.defaultMinSize(minWidth = 56.dp, minHeight = 44.dp),
++		shape = FolderBadgeShape,
++	) {
++		Box(
++			modifier = Modifier.padding(top = folderBadgeTabHeight, start = 6.dp, end = 6.dp),
++			contentAlignment = Alignment.Center,
++			content = content,
++		)
++	}
++}
 +
  @Composable
  @Stable
  private fun WatchIndicator(
-@@ -113,13 +116,16 @@ private fun WatchIndicator(
+@@ -113,13 +171,36 @@ private fun WatchIndicator(
  	val userPreferences = koinInject<UserPreferences>()
  	val watchedIndicatorBehavior = userPreferences[UserPreferences.watchedIndicatorBehavior]
  
@@ -197,42 +270,43 @@ index c3ee2ab..a3b44f8 100644
  
  	val isPlayed = item.userData?.played == true
  	val unplayedItems = item.userData?.unplayedItemCount?.takeIf { it > 0 }
++	val showUnplayedCount = showWatchState && unplayedItems != null && watchedIndicatorBehavior != WatchedIndicatorBehavior.HIDE_UNWATCHED
  
 -	if (isPlayed) {
-+	if (showWatchState && isPlayed) {
++	if (item.type in folderBadgeTypes) {
++		// A folder always shows a folder badge, with the played state or count inside (if there is any)
++		FolderBadge(modifier = modifier) {
++			if (showWatchState && isPlayed) {
++				Icon(
++					imageVector = ImageVector.vectorResource(R.drawable.ic_watch),
++					contentDescription = null,
++					modifier = Modifier.size(20.dp)
++				)
++			} else if (showUnplayedCount) {
++				Text(
++					text = unplayedItems.toString(),
++					fontSize = 18.sp,
++					fontWeight = FontWeight.Bold,
++					maxLines = 1,
++					softWrap = false,
++				)
++			}
++		}
++	} else if (showWatchState && isPlayed) {
  		Badge(
  			modifier = modifier
  				.size(24.dp),
-@@ -130,9 +136,7 @@ private fun WatchIndicator(
+@@ -130,9 +211,7 @@ private fun WatchIndicator(
  				modifier = Modifier.size(12.dp)
  			)
  		}
 -	} else if (unplayedItems != null) {
 -		if (watchedIndicatorBehavior == WatchedIndicatorBehavior.HIDE_UNWATCHED) return
 -
-+	} else if (showWatchState && unplayedItems != null && watchedIndicatorBehavior != WatchedIndicatorBehavior.HIDE_UNWATCHED) {
++	} else if (showUnplayedCount) {
  		Badge(
  			modifier = modifier
  				.sizeIn(minWidth = 24.dp, minHeight = 24.dp),
-@@ -141,6 +145,18 @@ private fun WatchIndicator(
- 				text = unplayedItems.toString(),
- 			)
- 		}
-+	} else if (item.type in folderBadgeTypes) {
-+		// A folder without a count or played state still shows that it is a folder
-+		Badge(
-+			modifier = modifier
-+				.size(24.dp),
-+		) {
-+			Icon(
-+				imageVector = ImageVector.vectorResource(R.drawable.ic_folder),
-+				contentDescription = null,
-+				modifier = Modifier.size(12.dp)
-+			)
-+		}
- 	}
- }
- 
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
 index 1a6fb28..b95d950 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
