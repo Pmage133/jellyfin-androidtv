@@ -169,6 +169,70 @@ index 533b562..0ff33f5 100644
  	// Forward key events to fragments
  
  	private fun Fragment.onKeyEvent(keyCode: Int, event: KeyEvent?): Boolean {
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt b/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
+index c3ee2ab..a3b44f8 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
+@@ -104,6 +104,9 @@ private fun StateIndicator(
+ 	}
+ }
+ 
++// Folder types that always get a badge, so they can be told apart from files
++private val folderBadgeTypes = setOf(BaseItemKind.FOLDER, BaseItemKind.PHOTO_ALBUM)
++
+ @Composable
+ @Stable
+ private fun WatchIndicator(
+@@ -113,13 +116,16 @@ private fun WatchIndicator(
+ 	val userPreferences = koinInject<UserPreferences>()
+ 	val watchedIndicatorBehavior = userPreferences[UserPreferences.watchedIndicatorBehavior]
+ 
+-	if (watchedIndicatorBehavior == WatchedIndicatorBehavior.NEVER) return
+-	if (watchedIndicatorBehavior == WatchedIndicatorBehavior.EPISODES_ONLY && item.type != BaseItemKind.EPISODE) return
++	val showWatchState = when (watchedIndicatorBehavior) {
++		WatchedIndicatorBehavior.NEVER -> false
++		WatchedIndicatorBehavior.EPISODES_ONLY -> item.type == BaseItemKind.EPISODE
++		else -> true
++	}
+ 
+ 	val isPlayed = item.userData?.played == true
+ 	val unplayedItems = item.userData?.unplayedItemCount?.takeIf { it > 0 }
+ 
+-	if (isPlayed) {
++	if (showWatchState && isPlayed) {
+ 		Badge(
+ 			modifier = modifier
+ 				.size(24.dp),
+@@ -130,9 +136,7 @@ private fun WatchIndicator(
+ 				modifier = Modifier.size(12.dp)
+ 			)
+ 		}
+-	} else if (unplayedItems != null) {
+-		if (watchedIndicatorBehavior == WatchedIndicatorBehavior.HIDE_UNWATCHED) return
+-
++	} else if (showWatchState && unplayedItems != null && watchedIndicatorBehavior != WatchedIndicatorBehavior.HIDE_UNWATCHED) {
+ 		Badge(
+ 			modifier = modifier
+ 				.sizeIn(minWidth = 24.dp, minHeight = 24.dp),
+@@ -141,6 +145,18 @@ private fun WatchIndicator(
+ 				text = unplayedItems.toString(),
+ 			)
+ 		}
++	} else if (item.type in folderBadgeTypes) {
++		// A folder without a count or played state still shows that it is a folder
++		Badge(
++			modifier = modifier
++				.size(24.dp),
++		) {
++			Icon(
++				imageVector = ImageVector.vectorResource(R.drawable.ic_folder),
++				contentDescription = null,
++				modifier = Modifier.size(12.dp)
++			)
++		}
+ 	}
+ }
+ 
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
 index 1a6fb28..b95d950 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
