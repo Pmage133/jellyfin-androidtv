@@ -63,7 +63,7 @@ index 80ee61d..490e4e5 100644
  			val binding = ViewButtonAlphaPickerBinding.inflate(LayoutInflater.from(context), this, false)
  			binding.button.apply {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
-index fedbbc5..1abfa7e 100644
+index fedbbc5..19501c3 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
 @@ -2,9 +2,14 @@ package org.jellyfin.androidtv.ui.browsing;
@@ -205,7 +205,16 @@ index fedbbc5..1abfa7e 100644
      private void createGrid() {
          mGridViewHolder = mGridPresenter.onCreateViewHolder(binding.rowsFragment);
          if (mGridViewHolder instanceof HorizontalGridPresenter.ViewHolder) {
-@@ -300,7 +360,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -252,6 +312,8 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+         mGridView.setVerticalSpacing(mGridItemSpacingVertical);
+         mGridView.setFocusable(true);
+         mGridView.setOnUnhandledKeyListener(event -> BrowseGridFragmentHelperKt.moveGridFocus(mGridView, event));
++        mGridView.setOnKeyInterceptListener(event -> mAdapter != null
++                && BrowseGridFragmentHelperKt.loopSelectionAtEnds(mGridView, event, mAdapter.getTotalItems()));
+         binding.rowsFragment.removeAllViews();
+         binding.rowsFragment.addView(mGridViewHolder.view);
+ 
+@@ -300,7 +362,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
      public void setItem(BaseRowItem item) {
          if (item != null) {
              binding.title.setText(item.getFullName(requireContext()));
@@ -214,7 +223,7 @@ index fedbbc5..1abfa7e 100644
          } else {
              binding.title.setText("");
              binding.infoRow.removeAllViews();
-@@ -330,22 +390,98 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -330,22 +392,98 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
      }
  
      public void setStatusText(String folderName) {
@@ -325,7 +334,7 @@ index fedbbc5..1abfa7e 100644
      }
  
      final private OnItemViewSelectedListener mRowSelectedListener =
-@@ -591,14 +727,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -591,14 +729,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
      public void onResume() {
          super.onResume();
  
@@ -344,7 +353,7 @@ index fedbbc5..1abfa7e 100644
  
          if (mImageType != imageType || mPosterSizeSetting != posterSizeSetting || mGridDirection != gridDirection || mDirty) {
              determiningPosterSize = true;
-@@ -685,6 +821,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -685,6 +823,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
          }
          mDirty = false;
  
@@ -356,7 +365,7 @@ index fedbbc5..1abfa7e 100644
          FilterOptions filters = new FilterOptions();
          filters.setFavoriteOnly(libraryPreferences.get(LibraryPreferences.Companion.getFilterFavoritesOnly()));
          filters.setUnwatchedOnly(libraryPreferences.get(LibraryPreferences.Companion.getFilterUnwatchedOnly()));
-@@ -711,6 +852,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -711,6 +854,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
                  } else if (mGridView != null) {
                      mGridView.setFocusable(true);
                      mGridView.requestFocus();
@@ -365,7 +374,7 @@ index fedbbc5..1abfa7e 100644
              }
          });
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
-index 18be732..f62f04a 100644
+index 18be732..18b3ee8 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
 @@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
@@ -376,7 +385,7 @@ index 18be732..f62f04a 100644
  import androidx.lifecycle.lifecycleScope
  import kotlinx.coroutines.flow.MutableStateFlow
  import kotlinx.coroutines.launch
-@@ -29,6 +30,48 @@ fun BrowseGridFragment.loadLibraryPreferences(
+@@ -29,6 +30,82 @@ fun BrowseGridFragment.loadLibraryPreferences(
  	}
  }
  
@@ -422,10 +431,44 @@ index 18be732..f62f04a 100644
 +	}
 +}
 +
++/**
++ * Make the selection in a vertical grid with multiple columns circular: "left" on the first item selects the last item
++ * and "right" on the last item selects the first item. With a single item "left" and "right" do nothing.
++ *
++ * Only used when all items are loaded, [totalItems] is the number of items in the folder.
++ */
++fun BaseGridView.loopSelectionAtEnds(event: KeyEvent, totalItems: Int): Boolean {
++	if (this !is VerticalGridView) return false
++	if (event.action != KeyEvent.ACTION_DOWN) return false
++	if (event.keyCode != KeyEvent.KEYCODE_DPAD_LEFT && event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) return false
++
++	val itemCount = adapter?.itemCount ?: return false
++	if (itemCount < 1 || itemCount < totalItems) return false
++
++	// One item: moving to itself, so do nothing
++	if (itemCount == 1) return true
++	if (!hasMultipleColumns()) return false
++
++	val position = selectedPosition
++	return when {
++		event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && position == itemCount - 1 -> {
++			selectedPosition = 0
++			true
++		}
++
++		event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && position == 0 -> {
++			selectedPosition = itemCount - 1
++			true
++		}
++
++		else -> false
++	}
++}
++
  fun BaseGridView.moveGridFocus(event: KeyEvent): Boolean {
  	if (event.action != KeyEvent.ACTION_DOWN) return false
  
-@@ -44,7 +87,13 @@ fun BaseGridView.moveGridFocus(event: KeyEvent): Boolean {
+@@ -44,7 +121,13 @@ fun BaseGridView.moveGridFocus(event: KeyEvent): Boolean {
  	val focused = findFocus()
  		?.takeIf { it != this } ?: return false
  
