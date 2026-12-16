@@ -23,6 +23,16 @@ index c1b1321..742c289 100644
  
  			buildConfigField("boolean", "DEVELOPMENT", "false")
  
+diff --git a/app/src/main/java/org/jellyfin/androidtv/constant/Extras.kt b/app/src/main/java/org/jellyfin/androidtv/constant/Extras.kt
+index 43c3f0a..19fd471 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/constant/Extras.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/constant/Extras.kt
+@@ -4,4 +4,5 @@ object Extras {
+ 	const val Folder = "folder"
+ 	const val IsLiveTvSeriesRecordings = "is_livetv_series_recordings"
+ 	const val IncludeType = "type_include"
++	const val FocusItem = "focus_item"
+ }
 diff --git a/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt b/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt
 index 2c499ed..28159dc 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/preference/LibraryPreferences.kt
@@ -53,7 +63,7 @@ index 80ee61d..490e4e5 100644
  			val binding = ViewButtonAlphaPickerBinding.inflate(LayoutInflater.from(context), this, false)
  			binding.button.apply {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
-index fedbbc5..1bf9a27 100644
+index fedbbc5..1abfa7e 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
 @@ -2,9 +2,14 @@ package org.jellyfin.androidtv.ui.browsing;
@@ -104,18 +114,28 @@ index fedbbc5..1bf9a27 100644
  import java.util.Map;
  import java.util.Objects;
  import java.util.UUID;
-@@ -97,7 +110,10 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -97,7 +110,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
  
      private UUID mParentId;
      private BaseItemDto mFolder;
 +    private List<String> mFolderPath = null;
++    private UUID mFocusItemId = null;
 +    private List<String> mPathSegments = null;
      private LibraryPreferences libraryPreferences;
 +    private LibraryPreferences appearancePreferences;
  
      private HorizontalGridBrowseBinding binding;
      private ItemRowAdapter mAdapter;
-@@ -189,7 +205,20 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -143,6 +160,8 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+         mActivity = getActivity();
+ 
+         mFolder = Json.Default.decodeFromString(BaseItemDto.Companion.serializer(), getArguments().getString(Extras.Folder));
++        String focusItemId = getArguments().getString(Extras.FocusItem);
++        if (focusItemId != null) mFocusItemId = UUID.fromString(focusItemId);
+         mParentId = mFolder.getId();
+         mainTitle = mFolder.getName();
+         mCardFocusScale = getResources().getFraction(R.fraction.card_scale_focus, 1, 1);
+@@ -189,7 +208,20 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
          super.onViewCreated(view, savedInstanceState);
  
          binding.title.setText(mainTitle);
@@ -137,7 +157,7 @@ index fedbbc5..1bf9a27 100644
              showGrid();
              return;
          }
-@@ -200,9 +229,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -200,9 +232,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
  
      private void onLibraryPreferencesLoaded(LibraryPreferences preferences) {
          libraryPreferences = preferences;
@@ -155,7 +175,37 @@ index fedbbc5..1bf9a27 100644
  
          if (mGridDirection.equals(GridDirection.VERTICAL))
              setGridPresenter(new VerticalGridPresenter(FocusHighlight.ZOOM_FACTOR_LARGE, false));
-@@ -300,7 +334,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -235,6 +272,29 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+         mGridView = null;
+     }
+ 
++    /**
++     * Select the item this folder was opened for (see "Go to"), loading more items when it is not loaded yet.
++     */
++    private void focusRequestedItem() {
++        if (mFocusItemId == null || mAdapter == null || mGridView == null) return;
++
++        for (int i = 0; i < mAdapter.size(); i++) {
++            Object item = mAdapter.get(i);
++            if (item instanceof BaseRowItem && mFocusItemId.equals(((BaseRowItem) item).getItemId())) {
++                mFocusItemId = null;
++                mGridView.setSelectedPosition(i);
++                return;
++            }
++        }
++
++        if (mAdapter.getItemsLoaded() >= mAdapter.getTotalItems()) {
++            // Not part of this folder
++            mFocusItemId = null;
++        } else {
++            mAdapter.loadMoreItemsIfNeeded(mAdapter.getItemsLoaded());
++        }
++    }
++
+     private void createGrid() {
+         mGridViewHolder = mGridPresenter.onCreateViewHolder(binding.rowsFragment);
+         if (mGridViewHolder instanceof HorizontalGridPresenter.ViewHolder) {
+@@ -300,7 +360,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
      public void setItem(BaseRowItem item) {
          if (item != null) {
              binding.title.setText(item.getFullName(requireContext()));
@@ -164,7 +214,7 @@ index fedbbc5..1bf9a27 100644
          } else {
              binding.title.setText("");
              binding.infoRow.removeAllViews();
-@@ -330,22 +364,98 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -330,22 +390,98 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
      }
  
      public void setStatusText(String folderName) {
@@ -178,16 +228,16 @@ index fedbbc5..1bf9a27 100644
 -        }
 +        updateStatusBar();
 +    }
-+
+ 
+-        if (mAdapter.getStartLetter() != null) {
+-            text += " " + getString(R.string.lbl_starting_with) + " " + mAdapter.getStartLetter();
 +    private int dpToPx(int dp) {
 +        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics()));
 +    }
 +
 +    private @DrawableRes int getSortIcon(ItemSortBy sortBy) {
 +        if (ItemSortBy.SORT_NAME.equals(sortBy)) return R.drawable.ic_sort;
- 
--        if (mAdapter.getStartLetter() != null) {
--            text += " " + getString(R.string.lbl_starting_with) + " " + mAdapter.getStartLetter();
++
 +        if (ItemSortBy.DATE_CREATED.equals(sortBy)
 +                || ItemSortBy.PREMIERE_DATE.equals(sortBy)
 +                || ItemSortBy.DATE_PLAYED.equals(sortBy)
@@ -275,7 +325,7 @@ index fedbbc5..1bf9a27 100644
      }
  
      final private OnItemViewSelectedListener mRowSelectedListener =
-@@ -591,14 +701,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -591,14 +727,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
      public void onResume() {
          super.onResume();
  
@@ -294,7 +344,7 @@ index fedbbc5..1bf9a27 100644
  
          if (mImageType != imageType || mPosterSizeSetting != posterSizeSetting || mGridDirection != gridDirection || mDirty) {
              determiningPosterSize = true;
-@@ -685,6 +795,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -685,6 +821,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
          }
          mDirty = false;
  
@@ -306,6 +356,14 @@ index fedbbc5..1bf9a27 100644
          FilterOptions filters = new FilterOptions();
          filters.setFavoriteOnly(libraryPreferences.get(LibraryPreferences.Companion.getFilterFavoritesOnly()));
          filters.setUnwatchedOnly(libraryPreferences.get(LibraryPreferences.Companion.getFilterUnwatchedOnly()));
+@@ -711,6 +852,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+                 } else if (mGridView != null) {
+                     mGridView.setFocusable(true);
+                     mGridView.requestFocus();
++                    focusRequestedItem();
+                 }
+             }
+         });
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt
 index 533b562..0ff33f5 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt
@@ -662,6 +720,103 @@ index 1a6fb28..b95d950 100644
  	val preferSeriesPoster: Boolean = false,
  	private val showParentTitle: Boolean = false,
  ) : BaseRowItem(
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt
+new file mode 100644
+index 0000000..4cec113
+--- /dev/null
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt
+@@ -0,0 +1,91 @@
++package org.jellyfin.androidtv.ui.itemhandling
++
++import android.content.Context
++import androidx.lifecycle.LifecycleOwner
++import androidx.lifecycle.ProcessLifecycleOwner
++import androidx.lifecycle.lifecycleScope
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import org.jellyfin.androidtv.ui.navigation.Destinations
++import org.jellyfin.androidtv.ui.navigation.NavigationRepository
++import org.jellyfin.sdk.api.client.ApiClient
++import org.jellyfin.sdk.api.client.extensions.userLibraryApi
++import org.jellyfin.sdk.model.api.BaseItemDto
++import org.jellyfin.sdk.model.api.BaseItemKind
++import org.jellyfin.sdk.model.api.CollectionType
++import org.koin.java.KoinJavaComponent.inject
++import timber.log.Timber
++
++/**
++ * Go to the location of an item: a folder is opened, for any other item the folder that contains
++ * it is opened with the item selected.
++ */
++object ItemGoToHelper {
++	// Parents that have their own screen (see ItemLauncher), they can not select an item
++	private val specialParentTypes = setOf(
++		BaseItemKind.SERIES,
++		BaseItemKind.MUSIC_ARTIST,
++		BaseItemKind.MUSIC_ALBUM,
++		BaseItemKind.PLAYLIST,
++		BaseItemKind.SEASON,
++		BaseItemKind.BOX_SET,
++	)
++	private val libraryTypes = setOf(BaseItemKind.COLLECTION_FOLDER, BaseItemKind.USER_VIEW)
++	private val smartScreenLibraries = setOf(
++		CollectionType.MOVIES,
++		CollectionType.TVSHOWS,
++		CollectionType.MUSIC,
++		CollectionType.LIVETV,
++	)
++
++	@JvmStatic
++	fun goTo(context: Context, item: BaseItemDto) {
++		val lifecycleOwner = context as? LifecycleOwner ?: ProcessLifecycleOwner.get()
++		lifecycleOwner.lifecycleScope.launch {
++			try {
++				openLocation(context, item)
++			} catch (exception: CancellationException) {
++				throw exception
++			} catch (exception: Exception) {
++				Timber.e(exception, "Unable to go to item ${item.id}")
++			}
++		}
++	}
++
++	private suspend fun openLocation(context: Context, item: BaseItemDto) {
++		val api by inject<ApiClient>(ApiClient::class.java)
++		val navigationRepository by inject<NavigationRepository>(NavigationRepository::class.java)
++		val itemLauncher by inject<ItemLauncher>(ItemLauncher::class.java)
++
++		// A folder is opened like it is when it is clicked
++		if (item.isFolder == true) {
++			itemLauncher.launch(BaseItemDtoBaseRowItem(item), null, context)
++			return
++		}
++
++		val parentId = item.parentId ?: return
++		val parent = withContext(Dispatchers.IO) {
++			api.userLibraryApi.getItem(itemId = parentId).content
++		}
++
++		val canSelectItem = parent.isFolder == true && when (parent.type) {
++			in libraryTypes -> parent.collectionType !in smartScreenLibraries
++			else -> parent.type !in specialParentTypes
++		}
++
++		if (canSelectItem) {
++			// Some items don't have a display preferences id, but it's required for the grid
++			val folder = if (parent.displayPreferencesId == null) {
++				parent.copy(displayPreferencesId = parent.id.toString())
++			} else {
++				parent
++			}
++
++			navigationRepository.navigate(Destinations.libraryBrowser(folder, null, item.id))
++		} else {
++			itemLauncher.launch(BaseItemDtoBaseRowItem(parent), null, context)
++		}
++	}
++}
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
 index 6bcedb6..d8ca72d 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemLauncher.java
@@ -1007,6 +1162,103 @@ index 0000000..28c930b
 +
 +	return items
 +}
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/navigation/Destinations.kt b/app/src/main/java/org/jellyfin/androidtv/ui/navigation/Destinations.kt
+index 529a738..8bbfa57 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/navigation/Destinations.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/navigation/Destinations.kt
+@@ -39,10 +39,12 @@ object Destinations {
+ 
+ 	// Browsing
+ 	// TODO only pass item id instead of complete JSON to browsing destinations
+-	fun libraryBrowser(item: BaseItemDto, includeType: String? = null) =
++	@JvmOverloads
++	fun libraryBrowser(item: BaseItemDto, includeType: String? = null, focusItemId: UUID? = null) =
+ 		fragmentDestination<BrowseGridFragment> {
+ 			putString(Extras.Folder, Json.encodeToString(item))
+ 			putString(Extras.IncludeType, includeType)
++			putString(Extras.FocusItem, focusItemId?.toString())
+ 		}
+ 
+ 	// TODO only pass item id instead of complete JSON to browsing destinations
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragment.kt b/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragment.kt
+index a60fbd8..bb7ba22 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragment.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragment.kt
+@@ -1,7 +1,9 @@
+ package org.jellyfin.androidtv.ui.search
+ 
+ import android.os.Bundle
++import android.view.KeyEvent
+ import android.view.LayoutInflater
++import android.view.View
+ import android.view.ViewGroup
+ import androidx.compose.foundation.focusGroup
+ import androidx.compose.foundation.layout.Arrangement
+@@ -33,16 +35,29 @@ import org.jellyfin.androidtv.ui.search.composable.SearchTextInput
+ import org.jellyfin.androidtv.ui.search.composable.SearchVoiceInput
+ import org.jellyfin.androidtv.ui.shared.toolbar.MainToolbar
+ import org.jellyfin.androidtv.ui.shared.toolbar.MainToolbarActiveButton
++import org.jellyfin.androidtv.util.KeyProcessor
+ import org.jellyfin.androidtv.util.speech.rememberSpeechRecognizerAvailability
++import org.koin.android.ext.android.inject
+ import org.koin.androidx.compose.koinViewModel
+ import org.koin.compose.koinInject
+ import org.koin.core.parameter.parametersOf
+ 
+-class SearchFragment : Fragment() {
++class SearchFragment : Fragment(), View.OnKeyListener {
+ 	companion object {
+ 		const val EXTRA_QUERY = "query"
+ 	}
+ 
++	private val keyProcessor by inject<KeyProcessor>()
++	private var searchFragmentDelegate: SearchFragmentDelegate? = null
++
++	// Show the context menu of the selected search result
++	override fun onKey(v: View?, keyCode: Int, event: KeyEvent?): Boolean {
++		if (event?.action != KeyEvent.ACTION_UP) return false
++		val activity = activity ?: return false
++
++		return keyProcessor.handleSearchKey(keyCode, searchFragmentDelegate?.currentItem, activity)
++	}
++
+ 	override fun onCreateView(
+ 		inflater: LayoutInflater,
+ 		container: ViewGroup?,
+@@ -56,6 +71,8 @@ class SearchFragment : Fragment() {
+ 		val speechRecognizerAvailability = rememberSpeechRecognizerAvailability()
+ 
+ 		LaunchedEffect(Unit) {
++			this@SearchFragment.searchFragmentDelegate = searchFragmentDelegate
++
+ 			val extraQuery = arguments?.getString(EXTRA_QUERY)
+ 			if (!extraQuery.isNullOrBlank()) {
+ 				query = query.copy(text = extraQuery)
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragmentDelegate.kt b/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragmentDelegate.kt
+index 78deee5..6164859 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragmentDelegate.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragmentDelegate.kt
+@@ -22,6 +22,12 @@ class SearchFragmentDelegate(
+ ) {
+ 	val rowsAdapter = MutableObjectAdapter<Row>(CustomListRowPresenter())
+ 
++	/**
++	 * The search result that is currently selected.
++	 */
++	var currentItem: BaseRowItem? = null
++		private set
++
+ 	fun showResults(searchResultGroups: Collection<SearchResultGroup>) {
+ 		rowsAdapter.clear()
+ 		val adapters = mutableListOf<ItemRowAdapter>()
+@@ -48,6 +54,7 @@ class SearchFragmentDelegate(
+ 	}
+ 
+ 	val onItemViewSelectedListener = OnItemViewSelectedListener { _, item, _, _ ->
++		currentItem = item as? BaseRowItem
+ 		val baseItem = item?.let { (item as BaseRowItem).baseItem }
+ 		if (baseItem != null) {
+ 			backgroundService.setBackground(baseItem)
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
 index bb6fe1f..aaadbd5 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/library/SettingsLibrariesDisplayGridScreen.kt
@@ -1232,18 +1484,27 @@ index 700dba1..924ec27 100644
  
  	@JvmStatic
 diff --git a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
-index 702aed8..7453e30 100644
+index 702aed8..aac040a 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
-@@ -48,6 +48,7 @@ public class KeyProcessor {
+@@ -14,6 +14,7 @@ import org.jellyfin.androidtv.data.repository.CustomMessageRepository;
+ import org.jellyfin.androidtv.data.repository.ItemMutationRepository;
+ import org.jellyfin.androidtv.ui.itemhandling.AudioQueueBaseRowItem;
+ import org.jellyfin.androidtv.ui.itemhandling.BaseRowItem;
++import org.jellyfin.androidtv.ui.itemhandling.ItemGoToHelper;
+ import org.jellyfin.androidtv.ui.itemhandling.BaseRowType;
+ import org.jellyfin.androidtv.ui.navigation.Destinations;
+ import org.jellyfin.androidtv.ui.navigation.NavigationRepository;
+@@ -48,6 +49,8 @@ public class KeyProcessor {
      public static final int MENU_INSTANT_MIX = 11;
      public static final int MENU_CLEAR_QUEUE = 12;
      public static final int MENU_TOGGLE_SHUFFLE = 13;
 +    public static final int MENU_DETAILS = 14;
++    public static final int MENU_GO_TO = 15;
  
      private final Lazy<MediaManager> mediaManager = KoinJavaComponent.<MediaManager>inject(MediaManager.class);
      private final Lazy<NavigationRepository> navigationRepository = KoinJavaComponent.<NavigationRepository>inject(NavigationRepository.class);
-@@ -204,7 +205,13 @@ public class KeyProcessor {
+@@ -204,7 +207,13 @@ public class KeyProcessor {
              }
          } else {
              boolean isFolder = item.isFolder() != null && item.isFolder();
@@ -1258,17 +1519,73 @@ index 702aed8..7453e30 100644
                  if (isFolder
                          && item.getType() != BaseItemKind.MUSIC_ALBUM
                          && item.getType() != BaseItemKind.PLAYLIST
-@@ -285,6 +292,9 @@ public class KeyProcessor {
+@@ -248,6 +257,10 @@ public class KeyProcessor {
+                     menu.getMenu().add(0, MENU_MARK_FAVORITE, order++, activity.getString(R.string.lbl_add_favorite));
+                 }
+             }
++
++            if (!isFolder) {
++                menu.getMenu().add(0, MENU_GO_TO, order++, R.string.lbl_go_to);
++            }
+         }
+ 
+         menu.setOnMenuItemClickListener(new KeyProcessorItemMenuClickListener(activity, rowItem));
+@@ -255,6 +268,41 @@ public class KeyProcessor {
+         return menu;
+     }
+ 
++    /**
++     * The menu for search results: videos get the standard menu, folders and other results only "Go to".
++     */
++    public boolean handleSearchKey(int key, BaseRowItem rowItem, FragmentActivity activity) {
++        if (rowItem == null || rowItem.getBaseRowType() != BaseRowType.BaseItem || rowItem.getBaseItem() == null) return false;
++        if (key != KeyEvent.KEYCODE_MENU && key != KeyEvent.KEYCODE_BUTTON_Y) return false;
++
++        BaseItemDto item = rowItem.getBaseItem();
++        if (!Boolean.TRUE.equals(item.isFolder())) {
++            switch (item.getType()) {
++                case MOVIE:
++                case EPISODE:
++                case VIDEO:
++                case TRAILER:
++                case AUDIO:
++                case PROGRAM:
++                case TV_CHANNEL:
++                    return handleKey(key, rowItem, activity);
++                default:
++                    break;
++            }
++        }
++
++        createGoToMenu(rowItem, activity);
++        return true;
++    }
++
++    private void createGoToMenu(BaseRowItem rowItem, FragmentActivity activity) {
++        PopupMenu menu = new PopupMenu(activity, activity.getCurrentFocus(), Gravity.END);
++        menu.getMenu().add(0, MENU_GO_TO, 0, R.string.lbl_go_to);
++
++        menu.setOnMenuItemClickListener(new KeyProcessorItemMenuClickListener(activity, rowItem));
++        menu.show();
++    }
++
+     private void createPlayMenu(BaseRowItem rowItem, boolean isMusic, FragmentActivity activity) {
+         PopupMenu menu = new PopupMenu(activity, activity.getCurrentFocus(), Gravity.END);
+         int order = 0;
+@@ -285,6 +333,12 @@ public class KeyProcessor {
          @Override
          public boolean onMenuItemClick(MenuItem menuItem) {
              switch (menuItem.getItemId()) {
++                case MENU_GO_TO:
++                    ItemGoToHelper.goTo(activity, item);
++                    return true;
 +                case MENU_DETAILS:
 +                    navigationRepository.getValue().navigate(Destinations.INSTANCE.itemDetails(item.getId()));
 +                    return true;
                  case MENU_PLAY:
                      playbackHelper.getValue().retrieveAndPlay(item.getId(), false, activity);
                      return true;
-@@ -348,20 +358,17 @@ public class KeyProcessor {
+@@ -348,20 +402,17 @@ public class KeyProcessor {
      };
  
      private void togglePlayed(LifecycleOwner lifecycleOwner, UUID itemId, boolean played) {
@@ -1454,19 +1771,20 @@ index eca22c9..8a22406 100644
      <org.jellyfin.androidtv.ui.ClockUserView
          android:layout_width="wrap_content"
 diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
-index 2bcb0fa..f0b2ffe 100644
+index 2bcb0fa..3186558 100644
 --- a/app/src/main/res/values-ru/strings.xml
 +++ b/app/src/main/res/values-ru/strings.xml
-@@ -31,6 +31,7 @@
+@@ -31,6 +31,8 @@
      <string name="lbl_play_all">Воспроизвести все</string>
      <string name="lbl_shuffle_all">Перемешать все</string>
      <string name="lbl_play">Воспроизвести</string>
 +    <string name="lbl_item_details">Свойства</string>
++    <string name="lbl_go_to">Перейти</string>
      <string name="lbl_cancel">Отменить</string>
      <string name="lbl_cancel_recording">Отменить запись</string>
      <string name="lbl_cancel_series">Отменить сериал</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 123b301..ed8be17 100644
+index 123b301..6aed756 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -2,6 +2,7 @@
@@ -1477,11 +1795,12 @@ index 123b301..ed8be17 100644
      <string name="video_error_unknown_error">Failed to load video</string>
      <string name="loading">Loading…</string>
      <string name="btn_cancel">Cancel</string>
-@@ -40,6 +41,7 @@
+@@ -40,6 +41,8 @@
      <string name="lbl_play_all">Play all</string>
      <string name="lbl_shuffle_all">Shuffle all</string>
      <string name="lbl_play">Play</string>
 +    <string name="lbl_item_details">Details</string>
++    <string name="lbl_go_to">Go to</string>
      <string name="lbl_pause">Pause</string>
      <string name="lbl_exit">Exit</string>
      <string name="lbl_cancel">Cancel</string>
