@@ -53,27 +53,91 @@ index 80ee61d..490e4e5 100644
  			val binding = ViewButtonAlphaPickerBinding.inflate(LayoutInflater.from(context), this, false)
  			binding.button.apply {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
-index fedbbc5..161e164 100644
+index fedbbc5..1bf9a27 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragment.java
-@@ -98,6 +98,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -2,9 +2,14 @@ package org.jellyfin.androidtv.ui.browsing;
+ 
+ import static org.koin.java.KoinJavaComponent.inject;
+ 
++import android.content.res.ColorStateList;
++import android.graphics.Typeface;
+ import android.os.Bundle;
+ import android.os.Handler;
++import android.text.TextPaint;
++import android.text.TextUtils;
+ import android.util.DisplayMetrics;
++import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.KeyEvent;
+ import android.view.LayoutInflater;
+@@ -12,9 +17,13 @@ import android.view.MenuItem;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.ImageButton;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
+ import android.widget.PopupMenu;
+ import android.widget.PopupWindow;
++import android.widget.TextView;
+ 
++import androidx.annotation.DrawableRes;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.fragment.app.Fragment;
+@@ -56,6 +65,7 @@ import org.jellyfin.androidtv.util.CoroutineUtils;
+ import org.jellyfin.androidtv.util.ImageHelper;
+ import org.jellyfin.androidtv.util.InfoLayoutHelper;
+ import org.jellyfin.androidtv.util.KeyProcessor;
++import org.jellyfin.androidtv.util.LibraryPathKt;
+ import org.jellyfin.androidtv.util.Utils;
+ import org.jellyfin.androidtv.util.apiclient.EmptyResponse;
+ import org.jellyfin.sdk.api.client.ApiClient;
+@@ -66,7 +76,10 @@ import org.jellyfin.sdk.model.api.ItemSortBy;
+ import org.jellyfin.sdk.model.api.SortOrder;
+ 
+ import java.text.MessageFormat;
++import java.util.ArrayList;
++import java.util.Collections;
+ import java.util.HashMap;
++import java.util.List;
+ import java.util.Map;
+ import java.util.Objects;
+ import java.util.UUID;
+@@ -97,7 +110,10 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+ 
      private UUID mParentId;
      private BaseItemDto mFolder;
++    private List<String> mFolderPath = null;
++    private List<String> mPathSegments = null;
      private LibraryPreferences libraryPreferences;
 +    private LibraryPreferences appearancePreferences;
  
      private HorizontalGridBrowseBinding binding;
      private ItemRowAdapter mAdapter;
-@@ -189,7 +190,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -189,7 +205,20 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
          super.onViewCreated(view, savedInstanceState);
  
          binding.title.setText(mainTitle);
 -        if (libraryPreferences != null) {
++
++        // Wrap the path of the folder in the status bar again when its width changes
++        binding.statusText.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
++            if (right - left != oldRight - oldLeft) binding.statusText.post(this::wrapStatusPath);
++        });
++
++        if (mFolderPath == null) {
++            LibraryPathKt.loadLibraryPath(this, api.getValue(), mFolder, names -> {
++                mFolderPath = names;
++                updateStatusBar();
++            });
++        }
++
 +        if (libraryPreferences != null && appearancePreferences != null) {
              showGrid();
              return;
          }
-@@ -200,9 +201,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -200,9 +229,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
  
      private void onLibraryPreferencesLoaded(LibraryPreferences preferences) {
          libraryPreferences = preferences;
@@ -91,7 +155,127 @@ index fedbbc5..161e164 100644
  
          if (mGridDirection.equals(GridDirection.VERTICAL))
              setGridPresenter(new VerticalGridPresenter(FocusHighlight.ZOOM_FACTOR_LARGE, false));
-@@ -591,14 +597,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -300,7 +334,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+     public void setItem(BaseRowItem item) {
+         if (item != null) {
+             binding.title.setText(item.getFullName(requireContext()));
+-            InfoLayoutHelper.addInfoRow(requireContext(), item.getBaseItem(), binding.infoRow, true);
++            InfoLayoutHelper.addInfoRow(requireContext(), item.getBaseItem(), null, binding.infoRow, true, true);
+         } else {
+             binding.title.setText("");
+             binding.infoRow.removeAllViews();
+@@ -330,22 +364,98 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+     }
+ 
+     public void setStatusText(String folderName) {
+-        String text = getString(R.string.lbl_showing) + " ";
+-        FilterOptions filters = mAdapter.getFilters();
+-        if (filters == null || (!filters.isFavoriteOnly() && !filters.isUnwatchedOnly())) {
+-            text += getString(R.string.lbl_all_items);
+-        } else {
+-            text += (filters.isUnwatchedOnly() ? getString(R.string.lbl_unwatched) : "") + " " +
+-                    (filters.isFavoriteOnly() ? getString(R.string.lbl_favorites) : "");
+-        }
++        updateStatusBar();
++    }
++
++    private int dpToPx(int dp) {
++        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics()));
++    }
++
++    private @DrawableRes int getSortIcon(ItemSortBy sortBy) {
++        if (ItemSortBy.SORT_NAME.equals(sortBy)) return R.drawable.ic_sort;
+ 
+-        if (mAdapter.getStartLetter() != null) {
+-            text += " " + getString(R.string.lbl_starting_with) + " " + mAdapter.getStartLetter();
++        if (ItemSortBy.DATE_CREATED.equals(sortBy)
++                || ItemSortBy.PREMIERE_DATE.equals(sortBy)
++                || ItemSortBy.DATE_PLAYED.equals(sortBy)
++                || ItemSortBy.SERIES_DATE_PLAYED.equals(sortBy)
++                || ItemSortBy.DATE_LAST_CONTENT_ADDED.equals(sortBy)) {
++            return R.drawable.ic_time;
+         }
+ 
+-        text += " " + getString(R.string.lbl_from) + " '" + folderName + "' " + getString(R.string.lbl_sorted_by) + " " + getSortOption(mAdapter.getSortBy()).name;
++        return R.drawable.ic_settings;
++    }
++
++    private void addStatusIcon(@DrawableRes int drawable) {
++        ImageView icon = new ImageView(requireContext());
++        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dpToPx(16), dpToPx(16));
++        params.setMarginEnd(dpToPx(4));
++        icon.setLayoutParams(params);
++        icon.setImageResource(drawable);
++        icon.setImageTintList(ColorStateList.valueOf(binding.statusText.getCurrentTextColor()));
++        binding.statusIcons.addView(icon);
++    }
+ 
+-        binding.statusText.setText(text);
++    private void addStatusLetter(String letter) {
++        TextView text = new TextView(requireContext());
++        text.setText(letter);
++        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
++        text.setTypeface(null, Typeface.BOLD);
++        text.setTextColor(binding.statusText.getCurrentTextColor());
++        binding.statusIcons.addView(text);
++    }
++
++    /**
++     * The status bar at the bottom: icons for the filter and sorting, followed by the path of the folder.
++     */
++    private void updateStatusBar() {
++        if (binding == null || mAdapter == null) return;
++
++        FilterOptions filters = mAdapter.getFilters();
++        boolean unwatched = filters != null && filters.isUnwatchedOnly();
++        boolean favorites = filters != null && filters.isFavoriteOnly();
++        String letter = mAdapter.getStartLetter();
++
++        binding.statusIcons.removeAllViews();
++        if (unwatched) addStatusIcon(R.drawable.ic_unwatch);
++        if (favorites) addStatusIcon(R.drawable.ic_heart);
++        if (!unwatched && !favorites && letter != null) addStatusIcon(R.drawable.ic_jump_letter);
++        addStatusIcon(getSortIcon(mAdapter.getSortBy()));
++        if (letter != null) addStatusLetter(letter);
++        binding.statusArrow.setVisibility(View.VISIBLE);
++
++        List<String> names = mFolderPath != null
++                ? mFolderPath
++                : Collections.singletonList(mFolder.getName() != null ? mFolder.getName() : "");
++        mPathSegments = new ArrayList<>();
++        for (String name : names) mPathSegments.add(name + "\\");
++
++        binding.statusText.setText(TextUtils.join("", mPathSegments));
++        binding.statusText.post(this::wrapStatusPath);
++    }
++
++    /**
++     * Wrap the path only after a backslash, so every line holds complete folder names.
++     */
++    private void wrapStatusPath() {
++        if (binding == null || mPathSegments == null) return;
++
++        int available = binding.statusText.getWidth() - binding.statusText.getPaddingLeft() - binding.statusText.getPaddingRight();
++        if (available <= 0) return;
++
++        TextPaint paint = binding.statusText.getPaint();
++        StringBuilder result = new StringBuilder();
++        StringBuilder line = new StringBuilder();
++        for (String segment : mPathSegments) {
++            if (line.length() > 0 && paint.measureText(line.toString() + segment) > available) {
++                result.append(line).append('\n');
++                line.setLength(0);
++            }
++            line.append(segment);
++        }
++        result.append(line);
++
++        String text = result.toString();
++        if (!text.contentEquals(binding.statusText.getText())) binding.statusText.setText(text);
+     }
+ 
+     final private OnItemViewSelectedListener mRowSelectedListener =
+@@ -591,14 +701,14 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
      public void onResume() {
          super.onResume();
  
@@ -110,7 +294,7 @@ index fedbbc5..161e164 100644
  
          if (mImageType != imageType || mPosterSizeSetting != posterSizeSetting || mGridDirection != gridDirection || mDirty) {
              determiningPosterSize = true;
-@@ -685,6 +691,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
+@@ -685,6 +795,11 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
          }
          mDirty = false;
  
@@ -169,6 +353,83 @@ index 533b562..0ff33f5 100644
  	// Forward key events to fragments
  
  	private fun Fragment.onKeyEvent(keyCode: Int, event: KeyEvent?): Boolean {
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/composable/inforow/BaseItemInfoRow.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/composable/inforow/BaseItemInfoRow.kt
+index dec77a1..4dac1c4 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/composable/inforow/BaseItemInfoRow.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/composable/inforow/BaseItemInfoRow.kt
+@@ -21,6 +21,7 @@ import org.jellyfin.androidtv.preference.UserPreferences
+ import org.jellyfin.androidtv.ui.base.Text
+ import org.jellyfin.androidtv.ui.composable.getResolutionName
+ import org.jellyfin.androidtv.util.TimeUtils
++import org.jellyfin.androidtv.util.formatFileInfo
+ import org.jellyfin.androidtv.util.sdk.getProgramSubText
+ import org.jellyfin.androidtv.util.sdk.getSeasonEpisodeName
+ import org.jellyfin.androidtv.util.sdk.isNew
+@@ -260,11 +261,24 @@ fun InfoRowMediaDetails(mediaSource: MediaSourceInfo) {
+ 	}
+ }
+ 
++/**
++ * The size and extension of the file between brackets, for example "(600.0 Mb, MP4)".
++ */
++@Composable
++fun InfoRowFileInfo(item: BaseItemDto, mediaSource: MediaSourceInfo?) {
++	val fileInfo = formatFileInfo(item, mediaSource) ?: return
++
++	InfoRowItem(contentDescription = null) {
++		Text("($fileInfo)")
++	}
++}
++
+ @Composable
+ fun BaseItemInfoRow(
+ 	item: BaseItemDto,
+ 	mediaSource: MediaSourceInfo?,
+ 	includeRuntime: Boolean,
++	includeFileInfo: Boolean = false,
+ ) {
+ 	val userPreferences = koinInject<UserPreferences>()
+ 
+@@ -395,6 +409,8 @@ fun BaseItemInfoRow(
+ 				mediaSource?.let { InfoRowMediaDetails(it) }
+ 			}
+ 		}
++
++		if (includeFileInfo) InfoRowFileInfo(item, mediaSource)
+ 	}
+ }
+ 
+@@ -408,6 +424,7 @@ class BaseItemInfoRowView @JvmOverloads constructor(
+ 	private val _item = MutableStateFlow<BaseItemDto?>(null)
+ 	private val _mediaSource = MutableStateFlow<MediaSourceInfo?>(null)
+ 	private val _includeRuntime = MutableStateFlow(false)
++	private val _includeFileInfo = MutableStateFlow(false)
+ 
+ 	var item: BaseItemDto?
+ 		get() = _item.value
+@@ -427,6 +444,12 @@ class BaseItemInfoRowView @JvmOverloads constructor(
+ 			_includeRuntime.value = value
+ 		}
+ 
++	var includeFileInfo: Boolean
++		get() = _includeFileInfo.value
++		set(value) {
++			_includeFileInfo.value = value
++		}
++
+ 	init {
+ 		isFocusable = false
+ 		descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+@@ -437,7 +460,8 @@ class BaseItemInfoRowView @JvmOverloads constructor(
+ 		val item by _item.collectAsState()
+ 		val mediaSource by _mediaSource.collectAsState()
+ 		val includeRuntime by _includeRuntime.collectAsState()
++		val includeFileInfo by _includeFileInfo.collectAsState()
+ 
+-		item?.let { BaseItemInfoRow(it, mediaSource, includeRuntime) }
++		item?.let { BaseItemInfoRow(it, mediaSource, includeRuntime, includeFileInfo) }
+ 	}
+ }
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt b/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
 index c3ee2ab..4e12cdb 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/composable/item/ItemCardBaseItemOverlay.kt
@@ -307,6 +568,87 @@ index c3ee2ab..4e12cdb 100644
  		Badge(
  			modifier = modifier
  				.sizeIn(minWidth = 24.dp, minHeight = 24.dp),
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragment.java
+index a2a58d8..bfbf671 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragment.java
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragment.java
+@@ -14,9 +14,11 @@ import android.view.KeyEvent;
+ import android.view.LayoutInflater;
+ import android.view.Menu;
+ import android.view.MenuItem;
++import android.text.TextUtils;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.PopupMenu;
++import android.widget.TextView;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+@@ -69,8 +71,10 @@ import org.jellyfin.androidtv.ui.presentation.MutableObjectAdapter;
+ import org.jellyfin.androidtv.ui.presentation.MyDetailsOverviewRowPresenter;
+ import org.jellyfin.androidtv.util.CoroutineUtils;
+ import org.jellyfin.androidtv.util.DateTimeExtensionsKt;
++import org.jellyfin.androidtv.util.FileInfoUtilsKt;
+ import org.jellyfin.androidtv.util.ImageHelper;
+ import org.jellyfin.androidtv.util.KeyProcessor;
++import org.jellyfin.androidtv.util.LibraryPathKt;
+ import org.jellyfin.androidtv.util.MarkdownRenderer;
+ import org.jellyfin.androidtv.util.PlaybackHelper;
+ import org.jellyfin.androidtv.util.TimeUtils;
+@@ -127,6 +131,7 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
+     public UUID mPrevItemId;
+ 
+     private RowsSupportFragment mRowsFragment;
++    private TextView mFileLocation;
+     private MutableObjectAdapter<Row> mRowsAdapter;
+ 
+     private MyDetailsOverviewRowPresenter mDorPresenter;
+@@ -159,6 +164,7 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
+         FragmentFullDetailsBinding binding = FragmentFullDetailsBinding.inflate(getLayoutInflater(), container, false);
+ 
+         BUTTON_SIZE = Utils.convertDpToPixel(requireContext(), 40);
++        mFileLocation = binding.fileLocation;
+ 
+         mMetrics = new DisplayMetrics();
+         requireActivity().getWindowManager().getDefaultDisplay().getMetrics(mMetrics);
+@@ -493,6 +499,7 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
+ 
+         mBaseItem = item;
+         backgroundService.getValue().setBackground(item);
++        updateFileLocation();
+         if (mBaseItem != null) {
+             if (mChannelId != null) {
+                 mBaseItem = JavaCompat.copyWithParentId(mBaseItem, mChannelId);
+@@ -672,6 +679,29 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
+         }
+     }
+ 
++    /**
++     * Show the full path of the file (from its library) and, on a separate line, its size and extension.
++     */
++    private void updateFileLocation() {
++        if (mFileLocation == null) return;
++
++        mFileLocation.setText("");
++        mFileLocation.setVisibility(View.GONE);
++
++        final BaseItemDto item = mBaseItem;
++        if (item == null || Boolean.TRUE.equals(item.isFolder()) || item.getPath() == null) return;
++
++        final String fileInfo = FileInfoUtilsKt.formatFileInfo(item, null);
++        LibraryPathKt.loadLibraryPath(this, api.getValue(), item, names -> {
++            if (getView() == null || item != mBaseItem) return;
++
++            StringBuilder text = new StringBuilder(TextUtils.join("\\", names));
++            if (fileInfo != null) text.append('\n').append(fileInfo);
++            mFileLocation.setText(text);
++            mFileLocation.setVisibility(View.VISIBLE);
++        });
++    }
++
+     private void updateInfo(BaseItemDto item) {
+         if (buttonTypeList.contains(item.getType())) {
+             mDetailsOverviewRow.clearActions();
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
 index 1a6fb28..b95d950 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/BaseItemDtoBaseRowItem.kt
@@ -805,6 +1147,90 @@ index 313b67a..4933ac8 100644
  fun readCustomMessagesOnLifecycle(
  	lifecycle: Lifecycle,
  	customMessageRepository: CustomMessageRepository,
+diff --git a/app/src/main/java/org/jellyfin/androidtv/util/FileInfoUtils.kt b/app/src/main/java/org/jellyfin/androidtv/util/FileInfoUtils.kt
+new file mode 100644
+index 0000000..26d66d3
+--- /dev/null
++++ b/app/src/main/java/org/jellyfin/androidtv/util/FileInfoUtils.kt
+@@ -0,0 +1,50 @@
++package org.jellyfin.androidtv.util
++
++import org.jellyfin.sdk.model.api.BaseItemDto
++import org.jellyfin.sdk.model.api.MediaSourceInfo
++
++/**
++ * Format a file size as Kb (below 1 Mb), Mb (below 1 Gb) or Gb, with one decimal.
++ */
++fun formatFileSize(bytes: Long): String {
++	val kilobytes = bytes / 1024.0
++	val megabytes = kilobytes / 1024.0
++	val gigabytes = megabytes / 1024.0
++
++	// Compare the rounded values, so "1024.0 Kb" is shown as "1.0 Mb"
++	return when {
++		kilobytes.roundToOneDecimal() < 1024.0 -> "%.1f Kb".format(kilobytes)
++		megabytes.roundToOneDecimal() < 1024.0 -> "%.1f Mb".format(megabytes)
++		else -> "%.1f Gb".format(gigabytes)
++	}
++}
++
++private fun Double.roundToOneDecimal() = Math.round(this * 10) / 10.0
++
++/**
++ * The upper case extension of a file path, or null when there is none.
++ */
++fun getFileExtension(path: String?): String? {
++	val fileName = path?.substringAfterLast('\\')?.substringAfterLast('/') ?: return null
++	val extension = fileName.substringAfterLast('.', "")
++
++	return extension
++		.takeIf { it.isNotEmpty() && it.length <= 5 && it.all(Char::isLetterOrDigit) }
++		?.uppercase()
++}
++
++/**
++ * The size and extension of the file of an item as "600.0 Mb, MP4". Parts that are not known are left out,
++ * null is returned when nothing is known (or for folders).
++ */
++fun formatFileInfo(item: BaseItemDto, mediaSource: MediaSourceInfo?): String? {
++	if (item.isFolder == true) return null
++
++	val source = mediaSource ?: item.mediaSources?.firstOrNull()
++	val size = source?.size?.takeIf { it > 0 }?.let(::formatFileSize)
++	val extension = getFileExtension(source?.path ?: item.path)
++
++	return listOfNotNull(size, extension)
++		.takeIf { it.isNotEmpty() }
++		?.joinToString(", ")
++}
+diff --git a/app/src/main/java/org/jellyfin/androidtv/util/InfoLayoutHelper.kt b/app/src/main/java/org/jellyfin/androidtv/util/InfoLayoutHelper.kt
+index 700dba1..924ec27 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/util/InfoLayoutHelper.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/util/InfoLayoutHelper.kt
+@@ -8,12 +8,14 @@ import org.jellyfin.sdk.model.api.MediaSourceInfo
+ 
+ object InfoLayoutHelper {
+ 	@JvmStatic
++	@JvmOverloads
+ 	fun addInfoRow(
+ 		context: Context,
+ 		item: BaseItemDto?,
+ 		mediaSource: MediaSourceInfo?,
+ 		layout: LinearLayout,
+-		includeRuntime: Boolean
++		includeRuntime: Boolean,
++		includeFileInfo: Boolean = false,
+ 	) {
+ 		// Find existing BaseItemInfoRowView or create a new one
+ 		var baseItemInfoRowView: BaseItemInfoRowView? = null
+@@ -36,6 +38,7 @@ object InfoLayoutHelper {
+ 		baseItemInfoRowView.item = item
+ 		baseItemInfoRowView.mediaSource = mediaSource ?: item?.mediaSources?.firstOrNull()
+ 		baseItemInfoRowView.includeRuntime = includeRuntime
++		baseItemInfoRowView.includeFileInfo = includeFileInfo
+ 	}
+ 
+ 	@JvmStatic
 diff --git a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
 index 702aed8..7453e30 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
@@ -867,6 +1293,166 @@ index 702aed8..7453e30 100644
      }
  }
  
+diff --git a/app/src/main/java/org/jellyfin/androidtv/util/LibraryPath.kt b/app/src/main/java/org/jellyfin/androidtv/util/LibraryPath.kt
+new file mode 100644
+index 0000000..31399b8
+--- /dev/null
++++ b/app/src/main/java/org/jellyfin/androidtv/util/LibraryPath.kt
+@@ -0,0 +1,63 @@
++package org.jellyfin.androidtv.util
++
++import androidx.lifecycle.LifecycleOwner
++import androidx.lifecycle.lifecycleScope
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import org.jellyfin.sdk.api.client.ApiClient
++import org.jellyfin.sdk.api.client.extensions.libraryApi
++import org.jellyfin.sdk.model.api.BaseItemDto
++import org.jellyfin.sdk.model.api.BaseItemKind
++import timber.log.Timber
++
++fun interface LibraryPathCallback {
++	fun onPath(names: List<String>)
++}
++
++private val libraryTypes = setOf(BaseItemKind.COLLECTION_FOLDER, BaseItemKind.USER_VIEW)
++private val rootTypes = setOf(BaseItemKind.USER_ROOT_FOLDER, BaseItemKind.AGGREGATE_FOLDER)
++
++/**
++ * The names from the library down to the item, for example [HomeVideo, Folder1, Folder2].
++ */
++suspend fun getLibraryPath(api: ApiClient, item: BaseItemDto): List<String> {
++	val names = mutableListOf(item.name.orEmpty())
++	if (item.type in libraryTypes) return names
++
++	// Nearest parent first
++	val ancestors = api.libraryApi.getAncestors(itemId = item.id).content
++	for (ancestor in ancestors) {
++		if (ancestor.type in rootTypes) break
++
++		names.add(ancestor.name.orEmpty())
++		if (ancestor.type in libraryTypes) break
++	}
++
++	return names.reversed()
++}
++
++/**
++ * Load the path of the item (see [getLibraryPath]) and report it to the callback.
++ * When the path can not be loaded only the name of the item is reported.
++ */
++fun loadLibraryPath(
++	owner: LifecycleOwner,
++	api: ApiClient,
++	item: BaseItemDto,
++	callback: LibraryPathCallback,
++) {
++	owner.lifecycleScope.launch {
++		val names = try {
++			withContext(Dispatchers.IO) { getLibraryPath(api, item) }
++		} catch (exception: CancellationException) {
++			throw exception
++		} catch (exception: Exception) {
++			Timber.w(exception, "Unable to load the library path of ${item.id}")
++			listOf(item.name.orEmpty())
++		}
++
++		callback.onPath(names)
++	}
++}
+diff --git a/app/src/main/res/layout/fragment_full_details.xml b/app/src/main/res/layout/fragment_full_details.xml
+index 45074ad..a441016 100644
+--- a/app/src/main/res/layout/fragment_full_details.xml
++++ b/app/src/main/res/layout/fragment_full_details.xml
+@@ -12,6 +12,19 @@
+         android:layout_alignParentBottom="false"
+         android:id="@+id/rowsFragment" />
+ 
++    <TextView
++        android:id="@+id/fileLocation"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_alignParentBottom="true"
++        android:layout_marginStart="50sp"
++        android:layout_marginEnd="50sp"
++        android:layout_marginBottom="24sp"
++        android:alpha=".7"
++        android:fontFamily="sans-serif-light"
++        android:textSize="14sp"
++        android:visibility="gone" />
++
+     <org.jellyfin.androidtv.ui.ClockUserView
+         android:layout_width="wrap_content"
+         android:layout_height="wrap_content"
+diff --git a/app/src/main/res/layout/horizontal_grid_browse.xml b/app/src/main/res/layout/horizontal_grid_browse.xml
+index eca22c9..8a22406 100644
+--- a/app/src/main/res/layout/horizontal_grid_browse.xml
++++ b/app/src/main/res/layout/horizontal_grid_browse.xml
+@@ -8,7 +8,7 @@
+         android:id="@+id/rowsFragment"
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+-        android:layout_above="@+id/statusText"
++        android:layout_above="@+id/statusBar"
+         android:layout_below="@+id/infoRow"
+         android:layout_alignParentStart="true"
+         android:layout_marginTop="4dp"
+@@ -66,16 +66,45 @@
+         android:layout_marginEnd="60sp"
+         android:fontFamily="sans-serif-light" />
+ 
+-    <TextView
+-        android:layout_width="wrap_content"
++    <LinearLayout
++        android:id="@+id/statusBar"
++        android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+-        android:id="@+id/statusText"
+-        android:textSize="12sp"
+-        android:alpha=".6"
+         android:layout_alignStart="@+id/title"
+-        android:layout_alignTop="@+id/counter"
+-        android:layout_marginTop="6sp"
+-        android:fontFamily="sans-serif-light" />
++        android:layout_alignParentBottom="true"
++        android:layout_toStartOf="@+id/counter"
++        android:layout_marginBottom="15sp"
++        android:layout_marginEnd="16sp"
++        android:alpha=".6"
++        android:gravity="top"
++        android:orientation="horizontal">
++
++        <LinearLayout
++            android:id="@+id/statusIcons"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:gravity="center_vertical"
++            android:orientation="horizontal" />
++
++        <TextView
++            android:id="@+id/statusArrow"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="6sp"
++            android:layout_marginEnd="6sp"
++            android:fontFamily="sans-serif-light"
++            android:text="&gt;"
++            android:textSize="12sp"
++            android:visibility="gone" />
++
++        <TextView
++            android:id="@+id/statusText"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:fontFamily="sans-serif-light"
++            android:textSize="12sp" />
++    </LinearLayout>
+ 
+     <org.jellyfin.androidtv.ui.ClockUserView
+         android:layout_width="wrap_content"
 diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
 index 2bcb0fa..f0b2ffe 100644
 --- a/app/src/main/res/values-ru/strings.xml
