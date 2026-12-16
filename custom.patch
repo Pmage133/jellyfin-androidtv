@@ -364,6 +364,79 @@ index fedbbc5..1abfa7e 100644
                  }
              }
          });
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
+index 18be732..0deb97b 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
+@@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+ import androidx.compose.ui.platform.ComposeView
+ import androidx.leanback.widget.BaseGridView
++import androidx.leanback.widget.VerticalGridView
+ import androidx.lifecycle.lifecycleScope
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.launch
+@@ -29,9 +30,47 @@ fun BrowseGridFragment.loadLibraryPreferences(
+ 	}
+ }
+ 
++/**
++ * In a vertical grid with multiple columns: "right" on the last item of a row selects the first item of the next row
++ * and "left" on the first item of a row selects the last item of the previous row.
++ * The first and the last item of the grid are left alone.
++ */
++private fun VerticalGridView.wrapSelectionAtRowEnd(keyCode: Int): Boolean {
++	val itemCount = adapter?.itemCount ?: return false
++	val position = selectedPosition
++	if (position < 1 || position > itemCount - 2) return false
++
++	val manager = layoutManager ?: return false
++	val current = manager.findViewByPosition(position) ?: return false
++
++	return when (keyCode) {
++		KeyEvent.KEYCODE_DPAD_RIGHT -> {
++			// The row needs more than one item (a previous item at the same height)
++			val previous = manager.findViewByPosition(position - 1)
++			if (previous == null || previous.top != current.top) return false
++
++			selectedPosition = position + 1
++			true
++		}
++
++		KeyEvent.KEYCODE_DPAD_LEFT -> {
++			// The row needs more than one item (a next item at the same height)
++			val next = manager.findViewByPosition(position + 1)
++			if (next == null || next.top != current.top) return false
++
++			selectedPosition = position - 1
++			true
++		}
++
++		else -> false
++	}
++}
++
+ fun BaseGridView.moveGridFocus(event: KeyEvent): Boolean {
+ 	if (event.action != KeyEvent.ACTION_DOWN) return false
+ 
++	if (this is VerticalGridView && wrapSelectionAtRowEnd(event.keyCode)) return true
++
+ 	val direction = when (event.keyCode) {
+ 		KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
+ 		KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/DestinationFragmentView.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/DestinationFragmentView.kt
+index 2acab2c..fa8f520 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/DestinationFragmentView.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/DestinationFragmentView.kt
+@@ -80,6 +80,8 @@ class DestinationFragmentView @JvmOverloads constructor(
+ 			// Clear all current fragments from the history before adding the new entry
+ 			history.mapNotNull { it.fragment }.forEach { transaction.remove(it) }
+ 			history.clear()
++			// Entries below the destination, their fragments are created when navigating back to them
++			action.history.forEach { history.push(HistoryEntry(it.fragment.java, it.arguments)) }
+ 			history.push(entry)
+ 		} else if (action.replace && action.addToBackStack && history.isNotEmpty()) {
+ 			// Remove the top-most entry before replacing it with the next
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt
 index 533b562..0ff33f5 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/MainActivity.kt
@@ -626,6 +699,19 @@ index c3ee2ab..4e12cdb 100644
  		Badge(
  			modifier = modifier
  				.sizeIn(minWidth = 24.dp, minHeight = 24.dp),
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
+index e5d5086..d6713cb 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
+@@ -183,7 +183,7 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
+ 
+ 	override fun onKey(v: View?, keyCode: Int, event: KeyEvent?): Boolean {
+ 		if (event?.action != KeyEvent.ACTION_UP) return false
+-		return keyProcessor.handleKey(keyCode, currentItem, activity)
++		return keyProcessor.handleKey(keyCode, currentItem, activity, true)
+ 	}
+ 
+ 	override fun onResume() {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragment.java
 index a2a58d8..bfbf671 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragment.java
@@ -722,10 +808,10 @@ index 1a6fb28..b95d950 100644
  ) : BaseRowItem(
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt
 new file mode 100644
-index 0000000..4cec113
+index 0000000..3f9842f
 --- /dev/null
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,114 @@
 +package org.jellyfin.androidtv.ui.itemhandling
 +
 +import android.content.Context
@@ -736,44 +822,35 @@ index 0000000..4cec113
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.launch
 +import kotlinx.coroutines.withContext
++import org.jellyfin.androidtv.ui.browsing.BrowseGridFragment
++import org.jellyfin.androidtv.ui.navigation.Destination
 +import org.jellyfin.androidtv.ui.navigation.Destinations
 +import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 +import org.jellyfin.sdk.api.client.ApiClient
-+import org.jellyfin.sdk.api.client.extensions.userLibraryApi
++import org.jellyfin.sdk.api.client.extensions.libraryApi
++import java.util.UUID
 +import org.jellyfin.sdk.model.api.BaseItemDto
 +import org.jellyfin.sdk.model.api.BaseItemKind
-+import org.jellyfin.sdk.model.api.CollectionType
 +import org.koin.java.KoinJavaComponent.inject
 +import timber.log.Timber
 +
 +/**
 + * Go to the location of an item: a folder is opened, for any other item the folder that contains
 + * it is opened with the item selected.
++ *
++ * The screens above it (the library and the folders it is in) are put on the back stack, so going back leads to
++ * the folder that contains the opened folder, as if the user navigated there folder by folder.
 + */
 +object ItemGoToHelper {
-+	// Parents that have their own screen (see ItemLauncher), they can not select an item
-+	private val specialParentTypes = setOf(
-+		BaseItemKind.SERIES,
-+		BaseItemKind.MUSIC_ARTIST,
-+		BaseItemKind.MUSIC_ALBUM,
-+		BaseItemKind.PLAYLIST,
-+		BaseItemKind.SEASON,
-+		BaseItemKind.BOX_SET,
-+	)
 +	private val libraryTypes = setOf(BaseItemKind.COLLECTION_FOLDER, BaseItemKind.USER_VIEW)
-+	private val smartScreenLibraries = setOf(
-+		CollectionType.MOVIES,
-+		CollectionType.TVSHOWS,
-+		CollectionType.MUSIC,
-+		CollectionType.LIVETV,
-+	)
++	private val rootTypes = setOf(BaseItemKind.USER_ROOT_FOLDER, BaseItemKind.AGGREGATE_FOLDER)
 +
 +	@JvmStatic
 +	fun goTo(context: Context, item: BaseItemDto) {
 +		val lifecycleOwner = context as? LifecycleOwner ?: ProcessLifecycleOwner.get()
 +		lifecycleOwner.lifecycleScope.launch {
 +			try {
-+				openLocation(context, item)
++				openLocation(item)
 +			} catch (exception: CancellationException) {
 +				throw exception
 +			} catch (exception: Exception) {
@@ -782,38 +859,70 @@ index 0000000..4cec113
 +		}
 +	}
 +
-+	private suspend fun openLocation(context: Context, item: BaseItemDto) {
++	private suspend fun openLocation(item: BaseItemDto) {
 +		val api by inject<ApiClient>(ApiClient::class.java)
 +		val navigationRepository by inject<NavigationRepository>(NavigationRepository::class.java)
-+		val itemLauncher by inject<ItemLauncher>(ItemLauncher::class.java)
 +
-+		// A folder is opened like it is when it is clicked
-+		if (item.isFolder == true) {
-+			itemLauncher.launch(BaseItemDtoBaseRowItem(item), null, context)
-+			return
++		// The ancestors do not depend on fields that are missing in some lists (like the parent id)
++		val ancestors = withContext(Dispatchers.IO) {
++			api.libraryApi.getAncestors(itemId = item.id).content
 +		}
 +
-+		val parentId = item.parentId ?: return
-+		val parent = withContext(Dispatchers.IO) {
-+			api.userLibraryApi.getItem(itemId = parentId).content
++		// Library down to the parent folder of the item
++		val inLibrary = ancestors.takeWhile { it.type !in rootTypes }
++		val libraryIndex = inLibrary.indexOfFirst { it.type in libraryTypes }
++		val containers = (if (libraryIndex >= 0) inLibrary.take(libraryIndex + 1) else inLibrary).reversed()
++
++		val isFolder = item.isFolder == true || item.type in libraryTypes
++		val target: BaseItemDto
++		val history: List<BaseItemDto>
++		val focusItemId: UUID?
++		if (isFolder) {
++			target = item
++			history = containers
++			focusItemId = null
++		} else {
++			// Open the folder that contains the file and select the file
++			target = containers.lastOrNull() ?: return
++			history = containers.dropLast(1)
++			focusItemId = item.id
 +		}
 +
-+		val canSelectItem = parent.isFolder == true && when (parent.type) {
-+			in libraryTypes -> parent.collectionType !in smartScreenLibraries
-+			else -> parent.type !in specialParentTypes
-+		}
++		navigationRepository.navigateWithHistory(
++			history = history.map { getDestination(it, null) },
++			destination = getDestination(target, focusItemId),
++		)
++	}
 +
-+		if (canSelectItem) {
-+			// Some items don't have a display preferences id, but it's required for the grid
-+			val folder = if (parent.displayPreferencesId == null) {
-+				parent.copy(displayPreferencesId = parent.id.toString())
-+			} else {
-+				parent
++	/**
++	 * The screen that is shown when the item is opened (see [ItemLauncher]).
++	 */
++	private suspend fun getDestination(item: BaseItemDto, focusItemId: UUID?): Destination.Fragment {
++		// Some items don't have a display preferences id, but it's required for the grid
++		val folder = if (item.displayPreferencesId == null) item.copy(displayPreferencesId = item.id.toString()) else item
++
++		return when (item.type) {
++			BaseItemKind.USER_VIEW,
++			BaseItemKind.COLLECTION_FOLDER -> {
++				val destination = ItemLauncherHelper.getUserViewDestination(folder)
++				// Only the grid of a library can select an item
++				if (focusItemId != null && destination.fragment == BrowseGridFragment::class) {
++					Destinations.libraryBrowser(folder, null, focusItemId)
++				} else {
++					destination
++				}
 +			}
 +
-+			navigationRepository.navigate(Destinations.libraryBrowser(folder, null, item.id))
-+		} else {
-+			itemLauncher.launch(BaseItemDtoBaseRowItem(parent), null, context)
++			BaseItemKind.SERIES,
++			BaseItemKind.MUSIC_ARTIST -> Destinations.itemDetails(item.id)
++
++			BaseItemKind.MUSIC_ALBUM,
++			BaseItemKind.PLAYLIST -> Destinations.itemList(item.id)
++
++			BaseItemKind.SEASON -> Destinations.folderBrowser(item)
++			BaseItemKind.BOX_SET -> Destinations.collectionBrowser(item)
++
++			else -> Destinations.libraryBrowser(folder, null, focusItemId)
 +		}
 +	}
 +}
@@ -1180,6 +1289,54 @@ index 529a738..8bbfa57 100644
  		}
  
  	// TODO only pass item id instead of complete JSON to browsing destinations
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationAction.kt b/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationAction.kt
+index 506c1d7..19804b9 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationAction.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationAction.kt
+@@ -12,6 +12,11 @@ sealed interface NavigationAction {
+ 		val addToBackStack: Boolean,
+ 		val replace: Boolean,
+ 		val clear: Boolean,
++		/**
++		 * Entries to put below [destination] in the history, oldest first. They are only created when navigating back to them.
++		 * Only used when [clear] is set.
++		 */
++		val history: List<Destination.Fragment> = emptyList(),
+ 	) : NavigationAction
+ 
+ 	/**
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationRepository.kt b/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationRepository.kt
+index b47186a..ccbf28e 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationRepository.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/navigation/NavigationRepository.kt
+@@ -32,6 +32,12 @@ interface NavigationRepository {
+ 	 */
+ 	fun navigate(destination: Destination, replace: Boolean)
+ 
++	/**
++	 * Navigate to [destination] with a new back stack: [history] (oldest first, after the initial destination).
++	 * Going back leads to the last entry of [history] instead of to the screen the user came from.
++	 */
++	fun navigateWithHistory(history: List<Destination.Fragment>, destination: Destination.Fragment)
++
+ 	/**
+ 	 * Whether the [goBack] function will succeed or not.
+ 	 *
+@@ -79,6 +85,14 @@ class NavigationRepositoryImpl(
+ 		_currentAction.tryEmit(action)
+ 	}
+ 
++	override fun navigateWithHistory(history: List<Destination.Fragment>, destination: Destination.Fragment) {
++		Timber.i("Navigating to $destination with history $history (via navigateWithHistory function)")
++		fragmentHistory.clear()
++		fragmentHistory.addAll(history)
++		fragmentHistory.push(destination)
++		_currentAction.tryEmit(NavigationAction.NavigateFragment(destination, true, false, true, listOf(defaultDestination) + history))
++	}
++
+ 	override val canGoBack: Boolean get() = fragmentHistory.isNotEmpty()
+ 
+ 	override fun goBack(): Boolean {
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragment.kt b/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragment.kt
 index a60fbd8..bb7ba22 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/search/SearchFragment.kt
@@ -1484,7 +1641,7 @@ index 700dba1..924ec27 100644
  
  	@JvmStatic
 diff --git a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
-index 702aed8..aac040a 100644
+index 702aed8..6c633d8 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
 +++ b/app/src/main/java/org/jellyfin/androidtv/util/KeyProcessor.java
 @@ -14,6 +14,7 @@ import org.jellyfin.androidtv.data.repository.CustomMessageRepository;
@@ -1504,7 +1661,50 @@ index 702aed8..aac040a 100644
  
      private final Lazy<MediaManager> mediaManager = KoinJavaComponent.<MediaManager>inject(MediaManager.class);
      private final Lazy<NavigationRepository> navigationRepository = KoinJavaComponent.<NavigationRepository>inject(NavigationRepository.class);
-@@ -204,7 +207,13 @@ public class KeyProcessor {
+@@ -56,6 +59,13 @@ public class KeyProcessor {
+     private final Lazy<PlaybackHelper> playbackHelper = KoinJavaComponent.<PlaybackHelper>inject(PlaybackHelper.class);
+ 
+     public boolean handleKey(int key, BaseRowItem rowItem, FragmentActivity activity) {
++        return handleKey(key, rowItem, activity, false);
++    }
++
++    /**
++     * @param includeGoTo Add "Go to" to the menu of files, for screens that show files outside of their folder
++     */
++    public boolean handleKey(int key, BaseRowItem rowItem, FragmentActivity activity, boolean includeGoTo) {
+         if (rowItem == null) return false;
+ 
+         switch (key) {
+@@ -74,7 +84,7 @@ public class KeyProcessor {
+                         switch (item.getType()) {
+                             case AUDIO:
+                                 if (rowItem instanceof AudioQueueBaseRowItem) {
+-                                    createItemMenu(rowItem, item.getUserData(), activity);
++                                    createItemMenu(rowItem, item.getUserData(), activity, includeGoTo);
+                                     return true;
+                                 }
+                                 //fall through...
+@@ -153,7 +163,7 @@ public class KeyProcessor {
+                             case AUDIO:
+                             case TRAILER:
+                                 // generate a standard item menu
+-                                createItemMenu(rowItem, item.getUserData(), activity);
++                                createItemMenu(rowItem, item.getUserData(), activity, includeGoTo);
+                                 break;
+                         }
+                         break;
+@@ -176,6 +186,10 @@ public class KeyProcessor {
+     }
+ 
+     public PopupMenu createItemMenu(BaseRowItem rowItem, UserItemDataDto userData, FragmentActivity activity) {
++        return createItemMenu(rowItem, userData, activity, false);
++    }
++
++    public PopupMenu createItemMenu(BaseRowItem rowItem, UserItemDataDto userData, FragmentActivity activity, boolean includeGoTo) {
+         BaseItemDto item = rowItem.getBaseItem();
+         PopupMenu menu = new PopupMenu(activity, activity.getCurrentFocus(), Gravity.END);
+         int order = 0;
+@@ -204,7 +218,13 @@ public class KeyProcessor {
              }
          } else {
              boolean isFolder = item.isFolder() != null && item.isFolder();
@@ -1519,18 +1719,18 @@ index 702aed8..aac040a 100644
                  if (isFolder
                          && item.getType() != BaseItemKind.MUSIC_ALBUM
                          && item.getType() != BaseItemKind.PLAYLIST
-@@ -248,6 +257,10 @@ public class KeyProcessor {
+@@ -248,6 +268,10 @@ public class KeyProcessor {
                      menu.getMenu().add(0, MENU_MARK_FAVORITE, order++, activity.getString(R.string.lbl_add_favorite));
                  }
              }
 +
-+            if (!isFolder) {
++            if (includeGoTo && !isFolder) {
 +                menu.getMenu().add(0, MENU_GO_TO, order++, R.string.lbl_go_to);
 +            }
          }
  
          menu.setOnMenuItemClickListener(new KeyProcessorItemMenuClickListener(activity, rowItem));
-@@ -255,6 +268,41 @@ public class KeyProcessor {
+@@ -255,6 +279,41 @@ public class KeyProcessor {
          return menu;
      }
  
@@ -1551,7 +1751,7 @@ index 702aed8..aac040a 100644
 +                case AUDIO:
 +                case PROGRAM:
 +                case TV_CHANNEL:
-+                    return handleKey(key, rowItem, activity);
++                    return handleKey(key, rowItem, activity, true);
 +                default:
 +                    break;
 +            }
@@ -1572,7 +1772,7 @@ index 702aed8..aac040a 100644
      private void createPlayMenu(BaseRowItem rowItem, boolean isMusic, FragmentActivity activity) {
          PopupMenu menu = new PopupMenu(activity, activity.getCurrentFocus(), Gravity.END);
          int order = 0;
-@@ -285,6 +333,12 @@ public class KeyProcessor {
+@@ -285,6 +344,12 @@ public class KeyProcessor {
          @Override
          public boolean onMenuItemClick(MenuItem menuItem) {
              switch (menuItem.getItemId()) {
@@ -1585,7 +1785,7 @@ index 702aed8..aac040a 100644
                  case MENU_PLAY:
                      playbackHelper.getValue().retrieveAndPlay(item.getId(), false, activity);
                      return true;
-@@ -348,20 +402,17 @@ public class KeyProcessor {
+@@ -348,20 +413,17 @@ public class KeyProcessor {
      };
  
      private void togglePlayed(LifecycleOwner lifecycleOwner, UUID itemId, boolean played) {
