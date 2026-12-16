@@ -365,7 +365,7 @@ index fedbbc5..1abfa7e 100644
              }
          });
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
-index 18be732..0deb97b 100644
+index 18be732..f62f04a 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/BrowseGridFragmentHelper.kt
 @@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
@@ -376,37 +376,43 @@ index 18be732..0deb97b 100644
  import androidx.lifecycle.lifecycleScope
  import kotlinx.coroutines.flow.MutableStateFlow
  import kotlinx.coroutines.launch
-@@ -29,9 +30,47 @@ fun BrowseGridFragment.loadLibraryPreferences(
+@@ -29,6 +30,48 @@ fun BrowseGridFragment.loadLibraryPreferences(
  	}
  }
  
 +/**
-+ * In a vertical grid with multiple columns: "right" on the last item of a row selects the first item of the next row
-+ * and "left" on the first item of a row selects the last item of the previous row.
-+ * The first and the last item of the grid are left alone.
++ * Whether the visible items of the grid are in rows of more than one item.
++ */
++private fun VerticalGridView.hasMultipleColumns(): Boolean {
++	val tops = HashSet<Int>()
++	for (index in 0 until childCount) {
++		if (!tops.add(getChildAt(index).top)) return true
++	}
++
++	return false
++}
++
++/**
++ * In a vertical grid with multiple columns: "right" on the last item of a row selects the next item (the first item
++ * of the next row) and "left" on the first item of a row selects the previous item (the last item of the previous row).
++ * Nothing changes for "left" on the first item and "right" on the last item of the grid.
 + */
 +private fun VerticalGridView.wrapSelectionAtRowEnd(keyCode: Int): Boolean {
 +	val itemCount = adapter?.itemCount ?: return false
 +	val position = selectedPosition
-+	if (position < 1 || position > itemCount - 2) return false
-+
-+	val manager = layoutManager ?: return false
-+	val current = manager.findViewByPosition(position) ?: return false
++	if (position !in 0 until itemCount) return false
++	if (!hasMultipleColumns()) return false
 +
 +	return when (keyCode) {
 +		KeyEvent.KEYCODE_DPAD_RIGHT -> {
-+			// The row needs more than one item (a previous item at the same height)
-+			val previous = manager.findViewByPosition(position - 1)
-+			if (previous == null || previous.top != current.top) return false
++			if (position >= itemCount - 1) return false
 +
 +			selectedPosition = position + 1
 +			true
 +		}
 +
 +		KeyEvent.KEYCODE_DPAD_LEFT -> {
-+			// The row needs more than one item (a next item at the same height)
-+			val next = manager.findViewByPosition(position + 1)
-+			if (next == null || next.top != current.top) return false
++			if (position <= 0) return false
 +
 +			selectedPosition = position - 1
 +			true
@@ -419,11 +425,21 @@ index 18be732..0deb97b 100644
  fun BaseGridView.moveGridFocus(event: KeyEvent): Boolean {
  	if (event.action != KeyEvent.ACTION_DOWN) return false
  
-+	if (this is VerticalGridView && wrapSelectionAtRowEnd(event.keyCode)) return true
+@@ -44,7 +87,13 @@ fun BaseGridView.moveGridFocus(event: KeyEvent): Boolean {
+ 	val focused = findFocus()
+ 		?.takeIf { it != this } ?: return false
+ 
+-	val next = focusSearch(focused, direction) ?: return false
++	val next = focusSearch(focused, direction)
 +
- 	val direction = when (event.keyCode) {
- 		KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
- 		KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
++	// Nothing to move to in this row: continue at the other end of the neighboring row.
++	// Where the focus search finds a view (like the buttons after the last item), it keeps doing that.
++	if ((next == null || next == focused) && this is VerticalGridView && wrapSelectionAtRowEnd(event.keyCode)) return true
++
++	if (next == null) return false
+ 	return next == focused || next.requestFocus(direction)
+ }
+ 
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/DestinationFragmentView.kt b/app/src/main/java/org/jellyfin/androidtv/ui/browsing/DestinationFragmentView.kt
 index 2acab2c..fa8f520 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/browsing/DestinationFragmentView.kt
@@ -808,10 +824,10 @@ index 1a6fb28..b95d950 100644
  ) : BaseRowItem(
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt
 new file mode 100644
-index 0000000..3f9842f
+index 0000000..c2eb92f
 --- /dev/null
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/itemhandling/ItemGoToHelper.kt
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,116 @@
 +package org.jellyfin.androidtv.ui.itemhandling
 +
 +import android.content.Context
@@ -888,8 +904,10 @@ index 0000000..3f9842f
 +			focusItemId = item.id
 +		}
 +
++		// Going back to a folder selects the folder (or file) that was opened from it
++		val path = history + target
 +		navigationRepository.navigateWithHistory(
-+			history = history.map { getDestination(it, null) },
++			history = history.mapIndexed { index, folder -> getDestination(folder, path[index + 1].id) },
 +			destination = getDestination(target, focusItemId),
 +		)
 +	}
